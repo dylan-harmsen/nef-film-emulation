@@ -31,10 +31,11 @@ Useful options (`uv run filmsim develop -h` for all):
 | Expose | `--ev`, `--ei` | Exposure offset in stops; rated speed (default: box speed) |
 | | `--filter 85B` | Lens colour filter (85B warms daylight for tungsten film, 80A the reverse) |
 | | `--auto-meter` | Re-meter frames that were badly exposed in camera |
-| | `--halation`, `--highlight-boost` | Halation strength; how bright clipped light sources are assumed to be |
+| | `--halation`, `--highlight-boost` | Halation strength; how bright fully clipped light sources are assumed to be |
 | Develop | `--push 1` | Push (+) or pull (−) processing in stops |
 | Grain | `--grain true\|fast\|off`, `--seed` | Grain renderer and repeatable grain pattern |
-| Scan | `--inversion fixed\|auto` | Fixed = physical colour casts kept; auto = lab-style neutralising |
+| Scan | `--inversion fixed\|auto` | Colour: fixed = physical colour casts kept; auto = lab-style neutralising |
+| | `--no-auto-exposure` | Keep the negative's density instead of normalising brightness like a lab |
 | | `--wb`, `--tint`, `--contrast`, `--saturation`, `--scan-ev` | Scanner corrections |
 | Output | `--type jpg\|tiff\|png`, `--size`, `--negative` | Format, long edge in px, also save the negative |
 

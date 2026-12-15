@@ -64,7 +64,7 @@ def test_grey_under_balance_illuminant_scans_neutral(sid, level, dev):
     st = stock.load(sid)
     w = spectral.white_xyz(st.balance_kelvin)
     xyz = torch.tensor(w / w[1] * level, dtype=torch.float32, device=dev).view(3, 1, 1).expand(3, 4, 4).contiguous()
-    e = expose(xyz, torch.zeros(4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
+    e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
                auto_meter=False, highlight_boost=1, halation=0, bloom=0)
     pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0))[:, 0, 0].cpu().numpy()
     # Deep shadows sit in the toe, where per-layer toe differences give a small crossover.
@@ -77,3 +77,24 @@ def test_overexposure_holds_highlight_detail_on_portra(dev):
     x = torch.tensor([4 * 0.301, 5 * 0.301], device=dev)
     d = characteristic(x, st.curves[1], st, 0.0)
     assert float(d[1] - d[0]) > 0.1
+
+
+def test_clipped_coloured_light_keeps_its_colour(dev):
+    """A blue light that clipped only in the blue channel must stay blue (and get brighter),
+    not turn neutral white."""
+    from filmsim.process import extend_highlights
+
+    h = w = 64
+    cam = torch.zeros(3, h, w, device=dev)
+    cam[0], cam[1], cam[2] = 0.05, 0.15, 0.8  # blue glow
+    yy, xx = torch.meshgrid(torch.arange(h, device=dev), torch.arange(w, device=dev), indexing="ij")
+    core = ((yy - 32) ** 2 + (xx - 32) ** 2) < 100
+    cam[:, core] = torch.tensor([0.2, 0.6, 1.0], device=dev)[:, None]  # blue clipped at 1.0
+    clipped = torch.zeros(3, h, w, device=dev)
+    clipped[2, core] = 1.0
+    c2x = spectral.SRGB_TO_XYZ
+    xyz = torch.einsum("ij,jhw->ihw", torch.tensor(c2x, dtype=torch.float32, device=dev), cam)
+    out = extend_highlights(xyz, clipped, c2x, 1.0, 6.0, boost=12.0)
+    rgb = torch.einsum("ij,jhw->ihw", torch.tensor(np.linalg.inv(c2x), dtype=torch.float32, device=dev), out)[:, 32, 32]
+    assert float(rgb[2]) > 2.0  # reconstructed above the clip
+    assert float(rgb[2]) > 3.0 * float(rgb[0])  # still clearly blue

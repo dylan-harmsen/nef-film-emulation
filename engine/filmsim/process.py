@@ -51,12 +51,69 @@ def log_mean_gain(y: torch.Tensor, target: float) -> float:
     return float(target / math.exp(float(logmean)))
 
 
+HIGHLIGHT_FILL_UM = (60.0, 400.0)  # radii to borrow colour from around a clipped area
+HIGHLIGHT_MAX_STOPS = 6.0  # cap on reconstructed brightness above the clip
+
+
+def extend_highlights(
+    xyz: torch.Tensor,
+    clipped: torch.Tensor,
+    cam_to_xyz: np.ndarray,
+    clip_level: float,
+    pixel_um: float,
+    boost: float,
+) -> torch.Tensor:
+    """Reconstruct sensor-clipped highlights in camera RGB.
+
+    clipped: (3, H, W) per-channel clip mask (0..1). Where only some channels clipped,
+    the colour of the unclipped glow around the area says how much brighter the clipped
+    channels must have been (a blue beam stays blue). Where every channel clipped (the
+    light source itself), brightness is unknown and `boost` sets it.
+    """
+    dev, dt = xyz.device, xyz.dtype
+    m2c = torch.tensor(np.linalg.inv(cam_to_xyz), device=dev, dtype=dt)
+    c2x = torch.tensor(cam_to_xyz, device=dev, dtype=dt)
+    cam = torch.einsum("ij,jhw->ihw", m2c, xyz).clamp_min(0.0)
+    soft = gaussian_blur(clipped, 6.0 / pixel_um).clamp(0, 1)  # (3, H, W)
+    any_clip = clipped.amax(0)
+    all_clip = soft.amin(0)
+
+    # Colour (max-normalised camera RGB) of reliable pixels around clipped areas.
+    unreliable = F.max_pool2d(any_clip[None, None], 5, stride=1, padding=2)[0, 0]
+    peak = cam.amax(0).clamp_min(1e-6)
+    chroma = cam / peak
+    w = ((1.0 - unreliable) * peak)[None]
+    fill = chroma.clone()
+    found = torch.zeros_like(peak, dtype=torch.bool)
+    for r_um in HIGHLIGHT_FILL_UM:  # near glow first, wider surroundings as fallback
+        den = gaussian_blur(w, r_um / pixel_um)
+        num = gaussian_blur(chroma * w, r_um / pixel_um)
+        take = (~found) & (den[0] > 1e-5)
+        fill = torch.where(take[None], num / den.clamp_min(1e-9), fill)
+        found = found | take
+    fill = (fill / fill.amax(0, keepdim=True).clamp_min(1e-6)).clamp_min(0.03)
+
+    # Scale s with cam ≈ s·fill: bounded below by unclipped channels (their real value)
+    # and by clipped channels (true value ≥ clip level).
+    hard = clipped > 0.5
+    from_unclipped = torch.where(hard, torch.zeros_like(cam), cam / fill).amax(0)
+    from_clipped = torch.where(hard, clip_level / fill, torch.zeros_like(cam)).amax(0)
+    s = torch.maximum(from_unclipped, from_clipped)
+    s = s * (1.0 + (boost - 1.0) * all_clip)
+    s = s.clamp(max=clip_level * 2.0**HIGHLIGHT_MAX_STOPS)
+    recon = torch.maximum(cam, s[None] * fill)
+    cam = torch.lerp(cam, recon, soft)
+    return torch.einsum("ij,jhw->ihw", c2x, cam)
+
+
 def expose(
     xyz: torch.Tensor,
     clipped: torch.Tensor,
     st: Stock,
     pixel_um: float,
     *,
+    cam_to_xyz: np.ndarray | None = None,
+    clip_level: float = 1.0,
     exposure_ev: float,
     ei: float,
     lens_filter: str,
@@ -67,12 +124,9 @@ def expose(
 ) -> torch.Tensor:
     """Scene XYZ -> per-layer film exposure, relative so metered grey at box speed = 0.18."""
     dev = xyz.device
-    # Highlight extension: clipped sensor areas are treated as brighter (and neutral).
     if highlight_boost > 1.0 and bool(clipped.any()):
-        m = gaussian_blur(clipped[None], 12.0 / pixel_um)[0].clamp(0, 1)
-        white = torch.tensor(D65_WHITE, device=dev, dtype=xyz.dtype).view(3, 1, 1)
-        xyz = torch.lerp(xyz, xyz[1:2] * white, (0.7 * m)[None])
-        xyz = xyz * (1.0 + (highlight_boost - 1.0) * m)[None]
+        c2x = spectral.SRGB_TO_XYZ if cam_to_xyz is None else cam_to_xyz
+        xyz = extend_highlights(xyz, clipped, c2x, clip_level, pixel_um, highlight_boost)
 
     gain = 2.0**exposure_ev * (st.box_speed / ei)
     if auto_meter:
@@ -132,7 +186,8 @@ def develop_reference(st: Stock, push: float, log_e: float, dev: torch.device) -
 
 @dataclass
 class ScanParams:
-    inversion: str = "fixed"  # "fixed" | "auto"
+    inversion: str = "fixed"  # colour: "fixed" keeps the film's cast, "auto" neutralises it like a lab
+    auto_exposure: bool = True  # normalise brightness like a lab scan (independent of colour)
     exposure_ev: float = 0.0
     wb_kelvin: float = 6504.0  # light colour to neutralise; 6504 = no change
     tint: float = 0.0  # + = more magenta, - = more green
@@ -202,7 +257,9 @@ def scan(
     dev = dd.device
     pos = invert(dd, st, push, pixel_um, p.black_point, p.blur_um)
     if p.inversion == "auto":
-        pos = _auto_levels(pos, cast_gains)
+        pos = _auto_colour(pos, cast_gains)
+    if p.auto_exposure:
+        pos = pos * _auto_exposure_gain(pos)
 
     if pos.shape[0] == 1:
         pos = pos.expand(3, -1, -1)
@@ -213,29 +270,54 @@ def scan(
     luma = torch.tensor(REC709_LUMA, device=dev, dtype=pos.dtype).view(3, 1, 1)
     y = (pos * luma).sum(0, keepdim=True)
     pos = y + p.saturation * (pos - y)
-    out = _tone(pos, p.contrast)
-    # Roll blown highlights off to white instead of letting channels clip one by one.
-    y_out = _tone(y, p.contrast)
-    peak = out.amax(dim=0, keepdim=True)
-    t = ((peak - 0.85) / 0.3).clamp(0.0, 1.0)
-    return torch.lerp(out, y_out.expand_as(out), t * t * (3 - 2 * t))
+    return _tone_rgb(pos, p.contrast)
+
+
+HUE_PRESERVE = 0.65  # blend of hue-preserving vs per-channel tone mapping
+
+
+def _tone_rgb(pos: torch.Tensor, contrast: float) -> torch.Tensor:
+    """Per-channel tone mapping desaturates and hue-shifts bright colours (e.g. skin turns
+    orange-white, blue lights turn magenta-white); the hue-preserving version keeps the
+    colour of lights. A blend of the two, with a gentle roll to white at the very top."""
+    per_channel = _tone(pos, contrast)
+    peak = pos.amax(dim=0, keepdim=True).clamp_min(1e-6)
+    hue_kept = pos.clamp_min(0.0) * (_tone(peak, contrast) / peak)
+    out = torch.lerp(per_channel, hue_kept, HUE_PRESERVE)
+    luma = torch.tensor(REC709_LUMA, device=pos.device, dtype=pos.dtype).view(3, 1, 1)
+    y_out = (out * luma).sum(0, keepdim=True)
+    t = ((y_out - 0.8) / 0.2).clamp(0.0, 1.0)
+    return torch.lerp(out, y_out.expand_as(out), 0.6 * t * t * (3 - 2 * t))
 
 
 AUTO_NEUTRALISE = 0.85  # share of the light's cast a lab-style scan removes
 AUTO_TARGET = 0.11  # centre-weighted log-mean the lab scan normalises the positive to
+AUTO_HIGHLIGHT_STOPS = 2.6  # keep the scene's bright areas (97th pct) mostly below this over grey
 
 
-def _auto_levels(pos: torch.Tensor, cast_gains: np.ndarray | None) -> torch.Tensor:
-    """Lab-scanner style: per-channel black point, remove most of the light's colour cast,
-    normalise brightness."""
+def _auto_colour(pos: torch.Tensor, cast_gains: np.ndarray | None) -> torch.Tensor:
+    """Lab-scanner colour: per-channel black point, remove most of the light's colour cast."""
     small = F.interpolate(pos[None], size=(120, 180), mode="area")[0].clamp_min(1e-6)
     blacks = torch.quantile(small.flatten(1), 0.002, dim=1).view(-1, 1, 1) * 0.9
     pos = pos - blacks
     if cast_gains is not None and pos.shape[0] == 3:
         g = torch.tensor(np.asarray(cast_gains) ** AUTO_NEUTRALISE, device=pos.device, dtype=pos.dtype)
         pos = pos * g.view(3, 1, 1)
+    return pos
+
+
+def _auto_exposure_gain(pos: torch.Tensor) -> float:
+    """Lab-scanner brightness: centre-weighted log-mean to a target, but pulled back if
+    that would push a large share of the frame past the scanner's white point."""
     y = pos.mean(0) if pos.shape[0] == 1 else torch.einsum("c,chw->hw", torch.tensor(REC709_LUMA, device=pos.device, dtype=pos.dtype), pos)
-    return pos * log_mean_gain(y.clamp_min(1e-6), AUTO_TARGET)
+    y = y.clamp_min(1e-6)
+    gain = log_mean_gain(y, AUTO_TARGET)
+    small = F.interpolate(y[None, None], size=(120, 180), mode="area")[0, 0]
+    bright = float(torch.quantile(small.flatten(), 0.97)) * gain
+    limit = GREY * 2.0**AUTO_HIGHLIGHT_STOPS
+    if bright > limit:
+        gain *= (limit / bright) ** 0.3
+    return gain
 
 
 def negative_view(dd: torch.Tensor, st: Stock) -> torch.Tensor:

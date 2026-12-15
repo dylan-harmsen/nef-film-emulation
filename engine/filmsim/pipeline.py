@@ -78,10 +78,10 @@ def run(
 
     with torch.no_grad():
         xyz = torch.from_numpy(dec.xyz).to(dev)
-        clipped = torch.from_numpy(dec.clipped).to(dev)
+        clipped = torch.from_numpy(dec.clipped).to(dev).float()
         if long_edge:
             xyz = resize_long_edge(xyz, long_edge)
-            clipped = resize_long_edge(clipped[None], long_edge)[0]
+            clipped = resize_long_edge(clipped, long_edge)
         pixel_um = FORMATS_LONG_EDGE_MM[s.film_format] * 1000.0 / max(xyz.shape[-2:])
         mark("upload")
 
@@ -90,6 +90,8 @@ def run(
             clipped,
             st,
             pixel_um,
+            cam_to_xyz=dec.cam_to_xyz,
+            clip_level=dec.clip_level,
             exposure_ev=s.exposure_ev,
             ei=s.ei or st.box_speed,
             lens_filter=s.lens_filter,
@@ -118,7 +120,7 @@ def neutral_gains(st: stocks.Stock, s: Settings, white_xyz: np.ndarray, dev: tor
     xyz = torch.tensor(np.asarray(white_xyz) / white_xyz[1] * GREY, dtype=torch.float32, device=dev).view(3, 1, 1)
     e = expose(
         xyz,
-        torch.zeros(1, 1, device=dev),
+        torch.zeros(3, 1, 1, device=dev),
         st,
         10.0,
         exposure_ev=0.0,

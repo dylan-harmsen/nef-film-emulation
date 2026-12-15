@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--seed", type=int, default=1)
     g = d.add_argument_group("scan")
     g.add_argument("--inversion", default="fixed", choices=["fixed", "auto"])
+    g.add_argument("--no-auto-exposure", action="store_true", help="keep the negative's density as-is instead of normalising brightness like a lab")
     g.add_argument("--scan-ev", type=float, default=0.0)
     g.add_argument("--wb", type=float, default=6504.0, help="light colour (K) to neutralise in the scan")
     g.add_argument("--tint", type=float, default=0.0)
@@ -79,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         scan=ScanParams(
             inversion=args.inversion,
+            auto_exposure=not args.no_auto_exposure,
             exposure_ev=args.scan_ev,
             wb_kelvin=args.wb,
             tint=args.tint,

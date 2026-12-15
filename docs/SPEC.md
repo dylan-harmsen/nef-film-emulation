@@ -51,9 +51,12 @@ All internal data is scene-linear floating point.
   that reached the sensor. Orientation from the file is applied.
 - Normalisation: scale so that a camera-metered middle grey maps to scene-linear
   0.18 (the camera's metering is trusted; see 3.2). Clipped highlights are flagged.
-- **Highlight extension:** clipped regions are boosted (default ×12, adjustable as "light source brightness") before
-  exposure, because real light sources are far brighter than the sensor clip and
-  halation/bloom depend on that headroom.
+- **Highlight reconstruction:** per camera channel. Where only some channels clipped,
+  the colour of the unclipped glow around the area and the unclipped channels' values
+  give the clipped channels' true level (a blue beam stays blue). Where every channel
+  clipped (the light source itself), brightness is unknown: it is multiplied by the
+  **light source brightness** (default ×12), because real light sources are far brighter
+  than the sensor clip and halation/bloom depend on that headroom.
 - JPG/PNG: inverse sRGB transfer → linear → XYZ. White balance is baked in by the
   camera; dynamic range is limited. The UI says so.
 - Preview decode uses half-size demosaic, cached per file.
@@ -113,15 +116,24 @@ Two renderers producing the same statistics (ADR-0003):
 
 ### 3.5 Scan
 Controls: **scanner** (Neutral; later Frontier-ish, Noritsu-ish presets — taste, not
-physics), **inversion** (Auto / Fixed), **white balance** (temperature, tint),
-**contrast**, **black/white points**.
+physics), **colour** (Auto / Fixed), **auto exposure** (on by default), **white balance**
+(temperature, tint), **contrast**, **saturation**, **black point**.
 
 - Scanner channel densities = dye crosstalk matrix · layer densities + base (orange
   mask for colour negative).
-- Inversion: per-channel `positive = 0.18 · 10^((D_ref − D)/γ_c)`, then levels.
-  - Fixed: `D_ref`/`γ_c` from the stock's nominal grey.
-  - Auto (lab-style): find base colour and per-channel black/white points from image
-    percentiles, which also neutralises casts as a lab scanner does.
+- Inversion: per-channel `positive = 0.18 · 10^((D − D_ref)/γ_c)` with `D_ref`/`γ_c` from
+  the stock's metered grey, base fog removed as the black point.
+- Colour:
+  - Fixed: the film's colour cast is kept (tungsten film in daylight stays blue).
+  - Auto (lab-style): per-channel black points, and most (85 %) of the scene light's
+    cast removed. The light's colour comes from the camera's own auto white balance
+    estimate, pushed through the simulation as a grey card — so scene colours (an
+    orange wall) are not mistaken for a cast.
+- Auto exposure (independent of colour): centre-weighted log-mean brightness normalised
+  like a lab scan, held back when it would push the frame's bright areas far past the
+  scanner white point.
+- Tone: blend of per-channel and hue-preserving tone mapping, so bright coloured lights
+  keep their colour, with a gentle roll-off to white.
 - Then white balance, tone curve, output colour space encoding.
 - B&W stocks scan to greyscale.
 
