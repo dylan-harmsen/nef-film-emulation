@@ -31,10 +31,12 @@ class Curve:
 @dataclass(frozen=True)
 class Grain:
     rms: float  # target RMS granularity ×1000 at net density 1.0, 48 µm aperture
-    fast_sigma_um: float
-    slow_sigma_um: float
-    fast_saturation_density: float
-    fast_amplitude_ratio: float
+    model: str = "dye_cloud"  # "dye_cloud" (colour) | "silver" (opaque grains, B&W)
+    # Dye clouds only:
+    fast_sigma_um: float = 0.0
+    slow_sigma_um: float = 0.0
+    fast_saturation_density: float = 1.0
+    fast_amplitude_ratio: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -64,8 +66,18 @@ class Stock:
         return len(self.curves)
 
     @property
+    def is_bw(self) -> bool:
+        return self.kind == "bw_negative"
+
+    @property
     def xyz_to_layers(self) -> np.ndarray:
-        return _matrix(self.id)
+        return _matrix(self.id, "none")
+
+    def layer_matrix(self, lens_filter: str = "none") -> np.ndarray:
+        """XYZ -> layer exposure, with a B&W contrast filter (yellow/orange/red/green) on
+        the lens if given. The meter compensates the filter factor: white under the
+        balance illuminant still exposes every layer to 1."""
+        return _matrix(self.id, lens_filter if lens_filter in spectral.CONTRAST_FILTERS else "none")
 
     def filter_gains(self, mired_shift: float) -> np.ndarray:
         return spectral.filter_layer_gains(self.sensitivity, self.balance_kelvin, mired_shift)
@@ -114,9 +126,12 @@ def load(stock_id: str) -> Stock:
 
 
 @lru_cache(maxsize=None)
-def _matrix(stock_id: str) -> np.ndarray:
+def _matrix(stock_id: str, contrast_filter: str) -> np.ndarray:
     st = load(stock_id)
-    return spectral.fit_layer_matrix(st.sensitivity, st.balance_kelvin)
+    sens = st.sensitivity
+    if contrast_filter != "none":
+        sens = sens * spectral.contrast_filter(contrast_filter)[None, :]
+    return spectral.fit_layer_matrix(sens, st.balance_kelvin)
 
 
 def available() -> list[str]:

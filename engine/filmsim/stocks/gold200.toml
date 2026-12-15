@@ -1,0 +1,54 @@
+# Kodak Gold 200 — consumer colour negative, daylight balanced.
+# Values are approximations digitised from Kodak publication E-7022 (spectral
+# sensitivity and characteristic curves, Status M). Lines marked `estimated` are not
+# published by Kodak and were chosen to match the stock's look; tune against real scans.
+name = "Kodak Gold 200"
+kind = "color_negative"
+box_speed = 200
+balance_kelvin = 5500
+notes = "Warm, saturated consumer film: golden highlights, punchier than Portra, less latitude."
+
+[spectral]
+# Lobes: [peak_nm, sigma_below_nm, sigma_above_nm, weight]
+red   = [[640, 26, 17, 1.0]]
+green = [[550, 25, 22, 1.0]]
+blue  = [[445, 22, 20, 1.0]]
+
+[curves]
+# Per layer [red, green, blue]. The blue-sensitive layer shoulders earlier than the
+# others, so highlights carry less yellow dye and print warm/golden (estimated shape).
+dmin      = [0.24, 0.64, 0.88]
+gamma     = [0.62, 0.65, 0.66]
+toe       = [-1.05, -1.05, -1.0]
+toe_width = [0.27, 0.27, 0.26]
+range     = [2.4, 2.3, 2.05]
+shoulder  = [2.8, 2.8, 2.4]
+
+[develop]
+push_gamma_per_stop = 0.12   # estimated
+push_fog_per_stop = 0.04     # estimated
+push_speed_per_stop = 0.06   # estimated
+interlayer = 0.24            # estimated: Gold is more saturated than Portra
+
+[scan]
+# Rows: scanner R, G, B density; columns: cyan, magenta, yellow dye density.
+crosstalk = [[1.00, 0.08, 0.03],
+             [0.06, 1.00, 0.11],
+             [0.02, 0.10, 1.00]]
+
+[grain]
+rms = 11                      # estimated (Kodak publishes Print Grain Index only)
+fast_sigma_um = 5.5
+slow_sigma_um = 2.8
+fast_saturation_density = 0.35
+fast_amplitude_ratio = 3.0
+
+[halation]
+# Weak: anti-halation layer.
+strength = [0.014, 0.004, 0.0]
+radius_mm = [0.10, 0.30]
+weights = [0.6, 0.4]
+
+[bloom]
+strength = 0.015
+radius_mm = 0.02

@@ -1,6 +1,7 @@
 // Typed client for the local filmsim API (engine/filmsim/server.py).
 
 export interface ScanParams {
+  scanner: string;
   inversion: "fixed" | "auto";
   auto_exposure: boolean;
   exposure_ev: number;
@@ -42,7 +43,8 @@ export interface Info {
   device_name: string;
   stocks: StockInfo[];
   formats: string[];
-  filters: string[];
+  filters: Record<string, string[]>; // by stock kind
+  scanners: string[];
   defaults: Settings;
 }
 

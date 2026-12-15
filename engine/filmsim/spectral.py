@@ -117,6 +117,25 @@ def filter_layer_gains(
     return gains / gains[len(gains) // 2]
 
 
+# B&W contrast filters: (kind, params). Longpass = smooth edge at `cut` nm; the green
+# X1 is a broad band-pass with a small red leak. Transmission floor ~0.3 %.
+CONTRAST_FILTERS = {
+    "yellow": ("longpass", 495.0, 9.0),  # K2 / #8
+    "orange": ("longpass", 555.0, 8.0),  # #21
+    "red": ("longpass", 595.0, 7.0),  # #25
+    "green": ("bandpass", 535.0, 45.0),  # X1 / #11
+}
+
+
+def contrast_filter(name: str, wl: np.ndarray = WL) -> np.ndarray:
+    kind, a, b = CONTRAST_FILTERS[name]
+    if kind == "longpass":
+        t = 1.0 / (1.0 + np.exp(-(wl - a) / b))
+    else:
+        t = np.exp(-0.5 * ((wl - a) / b) ** 2) + 0.15 / (1.0 + np.exp(-(wl - 690.0) / 10.0))
+    return np.clip(t, 0.003, 1.0)
+
+
 def kelvin_to_srgb_gains(kelvin: float) -> np.ndarray:
     """Linear sRGB multipliers that neutralise a blackbody of `kelvin` to D65-ish white."""
     src = XYZ_TO_SRGB @ white_xyz(kelvin)

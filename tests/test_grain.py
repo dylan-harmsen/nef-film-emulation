@@ -11,10 +11,13 @@ PIXEL_UM = 2.0
 APERTURE_SIGMA_UM = 12.0  # Gaussian equivalent of a 48 µm circular aperture
 
 
-def _measured_rms(dd, g, exact, dev):
-    out = apply_grain(dd, g, PIXEL_UM, seed=7, exact=exact)
-    measured = gaussian_blur(out, APERTURE_SIGMA_UM / PIXEL_UM)[:, 40:-40, 40:-40]
-    return float(measured.std()) * 1000, float(out.mean())
+def _measured_rms(dd, g, exact, dev, pixel_um=PIXEL_UM):
+    """RMS granularity ×1000 and mean density, measured like a microdensitometer:
+    transmission averaged over the aperture, then converted to density."""
+    out = apply_grain(dd, g, pixel_um, seed=7, exact=exact)
+    t = 10.0 ** (-out)
+    ap = gaussian_blur(t, APERTURE_SIGMA_UM / pixel_um)[:, 40:-40, 40:-40]
+    return float(torch.log10(ap).std()) * 1000, float(-torch.log10(t.mean()))
 
 
 @pytest.mark.parametrize("sid", stock.available())
@@ -22,8 +25,26 @@ def test_rms_granularity_matches_stock_target(sid, dev):
     g = stock.load(sid).grain
     dd = torch.ones(1, 768, 768, device=dev)
     rms, mean = _measured_rms(dd, g, True, dev)
-    assert mean == pytest.approx(1.0, rel=0.01)
+    assert mean == pytest.approx(1.0, rel=0.015)
     assert rms == pytest.approx(g.rms, rel=0.12)
+
+
+@pytest.mark.parametrize("pixel_um", [0.75, 2.0, 6.0, 20.0])
+def test_silver_grain_keeps_mean_transmission_at_any_scale(pixel_um, dev):
+    """Boolean silver grains: from the loupe's finest grid to preview pixels, the film
+    passes the same light on average, so the picture's brightness doesn't change."""
+    g = stock.load("hp5").grain
+    for density in (0.2, 1.0, 2.0):
+        out = apply_grain(torch.full((1, 512, 512), density, device=dev), g, pixel_um, seed=3)
+        assert float(-torch.log10((10.0 ** -out).mean())) == pytest.approx(density, rel=0.02)
+
+
+def test_silver_grains_are_resolved_on_a_fine_grid(dev):
+    """At 0.5 µm per pixel single opaque grains show: many pixels clear, many dense."""
+    g = stock.load("hp5").grain
+    out = apply_grain(torch.full((1, 256, 256), 0.5, device=dev), g, 0.5, seed=3)
+    assert float((out < 0.05).float().mean()) > 0.08
+    assert float((out > 1.0).float().mean()) > 0.1
 
 
 @pytest.mark.parametrize("density", [0.05, 0.4, 1.5])

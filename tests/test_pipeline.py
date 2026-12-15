@@ -24,7 +24,7 @@ def synthetic_frame(h=600, w=900, seed=0) -> Decoded:
     return Decoded(xyz=xyz, clipped=clipped, is_raw=True, source=Path("synthetic"), scene_white_xyz=D65_WHITE / D65_WHITE[1])
 
 
-@pytest.mark.parametrize("stock_id,inversion", [("portra400", "auto"), ("cinestill800t", "fixed")])
+@pytest.mark.parametrize("stock_id,inversion", [("portra400", "auto"), ("cinestill800t", "fixed"), ("hp5", "auto")])
 def test_crop_matches_full_render(stock_id, inversion):
     dec = synthetic_frame()
     s = Settings(stock=stock_id, grain="true", scan=ScanParams(inversion=inversion))
@@ -36,9 +36,10 @@ def test_crop_matches_full_render(stock_id, inversion):
     assert float(np.abs(crop - full[y0 : y0 + h, x0 : x0 + w]).max()) < 2.0 / 255
 
 
-def test_zoomed_crop_keeps_brightness():
+@pytest.mark.parametrize("stock_id", ["portra400", "hp5"])
+def test_zoomed_crop_keeps_brightness(stock_id):
     dec = synthetic_frame()
-    s = Settings(stock="portra400")
+    s = Settings(stock=stock_id)
     stats = measure(dec, s)
     full = run(dec, s, stats=stats).positive[100:160, 100:160]
     zoomed = run(dec, s, stats=stats, crop=(100, 100, 60, 60), zoom=4).positive

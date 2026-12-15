@@ -18,7 +18,32 @@ const STOCK_LOOK: Record<string, { band: string; text: string; tag: string }> = 
   hp5: { band: "linear-gradient(90deg,#3c3c3c,#191919)", text: "#f2f2f2", tag: "Black & white" },
 };
 
-const DEV_TIMES: Record<string, string> = { "-2": "2:00", "-1": "2:30", "0": "3:15", "1": "4:15", "2": "5:30", "3": "7:00" };
+const DEV: Record<string, { label: string; times: Record<string, string> }> = {
+  color_negative: {
+    label: "C-41 developer · 38 °C",
+    times: { "-2": "2:00", "-1": "2:30", "0": "3:15", "1": "4:15", "2": "5:30", "3": "7:00" },
+  },
+  bw_negative: {
+    label: "Ilford ID-11 stock · 20 °C",
+    times: { "-2": "≈5:00", "-1": "≈6:00", "0": "7:30", "1": "≈10:00", "2": "≈13:00", "3": "≈17:00" },
+  },
+};
+
+const FILTER_LABELS: Record<string, string> = {
+  none: "None",
+  "85B": "85B — daylight → tungsten film",
+  "80A": "80A — tungsten → daylight film",
+  yellow: "Yellow (K2) — a little darker sky",
+  orange: "Orange — dramatic sky",
+  red: "Red (25) — near-black sky, smooth skin",
+  green: "Green (X1) — lighter foliage",
+};
+
+const SCANNER_INFO: Record<string, { label: string; title: string }> = {
+  neutral: { label: "Neutral", title: "A plain, accurate scan" },
+  frontier: { label: "Frontier", title: "Fuji Frontier-ish: punchy, cool cyan-green skies and foliage" },
+  noritsu: { label: "Noritsu", title: "Noritsu-ish: neutral-warm, softer contrast and highlights" },
+};
 
 const stops = (v: number) => {
   if (Math.abs(v) < 1e-6) return "0";
@@ -37,7 +62,7 @@ function StockCard({ st, active, onPick }: { st: StockInfo; active: boolean; onP
     <button className={`stock-card${active ? " active" : ""}`} onClick={onPick} title={st.notes}>
       <div className="stock-band" style={{ background: look.band, color: look.text }}>
         <span className="stock-iso">{st.box_speed}</span>
-        <span className="stock-balance">{st.balance_kelvin <= 3500 ? "T" : "D"}</span>
+        <span className="stock-balance">{st.kind === "bw_negative" ? "BW" : st.balance_kelvin <= 3500 ? "T" : "D"}</span>
       </div>
       <div className="stock-name">{st.name}</div>
       <div className="stock-tag">{look.tag}</div>
@@ -53,6 +78,13 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
   const eiStops = Math.log2(ei / box);
   const eiOptions = [-2, -1, 0, 1, 2, 3].map((k) => box * 2 ** k);
   const suggestPush = Math.round(eiStops);
+  const bw = stock.kind === "bw_negative";
+  const filters = info.filters[stock.kind] ?? ["none"];
+  const dev = DEV[stock.kind] ?? DEV.color_negative;
+  const pickStock = (st: StockInfo) => {
+    set("stock", st.id);
+    if (!(info.filters[st.kind] ?? []).includes(s.lens_filter)) set("lens_filter", "none");
+  };
 
   return (
     <div className="panels">
@@ -65,7 +97,7 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
       <Section title="Film" aside={`${s.film_format}`}>
         <div className="stock-grid">
           {info.stocks.map((st) => (
-            <StockCard key={st.id} st={st} active={st.id === s.stock} onPick={() => set("stock", st.id)} />
+            <StockCard key={st.id} st={st} active={st.id === s.stock} onPick={() => pickStock(st)} />
           ))}
         </div>
         <div className="row">
@@ -121,12 +153,13 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           </button>
         )}
         <div className="row">
-          <span className="row-label" title="Colour-conversion filter on the lens">Lens filter</span>
-          <select value={s.lens_filter} onChange={(e) => set("lens_filter", e.target.value)}>
-            {info.filters.map((f) => (
+          <span className="row-label" title={bw ? "Contrast filter on the lens: changes how colours turn into greys" : "Colour-conversion filter on the lens"}>
+            Lens filter
+          </span>
+          <select value={filters.includes(s.lens_filter) ? s.lens_filter : "none"} onChange={(e) => set("lens_filter", e.target.value)}>
+            {filters.map((f) => (
               <option key={f} value={f}>
-                {f === "none" ? "None" : f}
-                {f === "85B" ? " — daylight → tungsten film" : f === "80A" ? " — tungsten → daylight film" : ""}
+                {FILTER_LABELS[f] ?? f}
               </option>
             ))}
           </select>
@@ -181,11 +214,11 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           hint="Longer development raises contrast and fog and recovers some shadow speed."
         />
         <div className="devtime">
-          C-41 developer · 38 °C · <b>{DEV_TIMES[String(Math.round(s.push))] ?? "—"}</b>
+          {dev.label} · <b>{dev.times[String(Math.round(s.push))] ?? "—"}</b>
         </div>
       </Section>
 
-      <Section title="Grain" aside={s.grain === "true" ? "individual grains" : s.grain}>
+      <Section title="Grain" aside={s.grain === "true" ? (bw ? "silver grains" : "dye clouds") : s.grain}>
         <div className="row">
           <span className="row-label">Final render</span>
           <Segmented
@@ -193,7 +226,7 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
             value={s.grain}
             onChange={(v) => set("grain", v)}
             options={[
-              { value: "true", label: "True", title: "Grain-level simulation (counted dye clouds)" },
+              { value: "true", label: "True", title: bw ? "Grain-level simulation (opaque silver grains)" : "Grain-level simulation (counted dye clouds)" },
               { value: "fast", label: "Fast", title: "Statistically equivalent correlated noise" },
               { value: "off", label: "Off" },
             ]}
@@ -209,7 +242,17 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
         <p className="note">Preview uses fast grain. Use the loupe (L) to inspect true grain at 100–400 %.</p>
       </Section>
 
-      <Section title="Scan" aside={s.scan.inversion === "auto" ? "lab auto" : "fixed"}>
+      <Section title="Scan" aside={SCANNER_INFO[s.scan.scanner]?.label ?? s.scan.scanner}>
+        <div className="row">
+          <span className="row-label" title="The lab scanner's rendering taste">Scanner</span>
+          <Segmented
+            small
+            value={s.scan.scanner}
+            onChange={(v) => set("scan.scanner", v)}
+            options={info.scanners.map((k) => ({ value: k, label: SCANNER_INFO[k]?.label ?? k, title: SCANNER_INFO[k]?.title }))}
+          />
+        </div>
+        {!bw && (
         <div className="row">
           <span className="row-label" title="Fixed keeps the film's colour cast; Auto removes most of it like a lab">Colour</span>
           <Segmented
@@ -222,8 +265,10 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
             ]}
           />
         </div>
+        )}
         <Toggle label="Auto exposure" checked={s.scan.auto_exposure} onChange={(v) => set("scan.auto_exposure", v)} hint="Normalise brightness like a lab scan" />
         <Slider label="Brightness" value={s.scan.exposure_ev} min={-2} max={2} step={1 / 6} defaultValue={d.scan.exposure_ev} format={(v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`} marks={[0]} onChange={(v) => set("scan.exposure_ev", v)} />
+        {!bw && (<>
         <Slider
           label="White balance"
           value={s.scan.wb_kelvin}
@@ -238,8 +283,9 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           hint="Light colour to neutralise. Lower = cooler result."
         />
         <Slider label="Tint" value={s.scan.tint} min={-10} max={10} step={0.5} defaultValue={d.scan.tint} format={(v) => (v > 0 ? `+${v} M` : v < 0 ? `${-v} G` : "0")} marks={[0]} onChange={(v) => set("scan.tint", v)} />
+        </>)}
         <Slider label="Contrast" value={s.scan.contrast} min={0.6} max={1.6} step={0.02} defaultValue={d.scan.contrast} format={(v) => v.toFixed(2)} onChange={(v) => set("scan.contrast", v)} />
-        <Slider label="Saturation" value={s.scan.saturation} min={0} max={2} step={0.02} defaultValue={d.scan.saturation} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set("scan.saturation", v)} />
+        {!bw && <Slider label="Saturation" value={s.scan.saturation} min={0} max={2} step={0.02} defaultValue={d.scan.saturation} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => set("scan.saturation", v)} />}
         <Slider label="Black point" value={s.scan.black_point} min={0} max={1.5} step={0.02} defaultValue={d.scan.black_point} format={(v) => v.toFixed(2)} onChange={(v) => set("scan.black_point", v)} hint="How much of the film base fog the scanner removes" />
       </Section>
     </div>

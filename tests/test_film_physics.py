@@ -49,7 +49,7 @@ def test_curve_is_monotonic_and_bounded(sid, dev):
 def test_push_raises_contrast_and_pull_lowers_it(sid, dev):
     st = stock.load(sid)
     x = torch.tensor([-0.15, 0.15], device=dev)
-    c = st.curves[1]
+    c = st.curves[st.layers // 2]
 
     def slope(push):
         d = characteristic(x, c, st, push)
@@ -67,8 +67,58 @@ def test_grey_under_balance_illuminant_scans_neutral(sid, level, dev):
     e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
                highlight_boost=1, halation=0, bloom=0)
     pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0))[:, 0, 0].cpu().numpy()
-    # Deep shadows sit in the toe, where per-layer toe differences give a small crossover.
-    assert pos.max() / pos.min() < (1.05 if level < 0.1 else 1.03)
+    # Deep shadows sit in the toe, where per-layer toe differences give a small crossover;
+    # consumer stocks (Gold) shoulder unevenly by design, giving warm highlights.
+    tol = 1.05 if level < 0.1 else 1.03 if level <= 0.18 else 1.08
+    assert pos.max() / pos.min() < tol
+
+
+def _patch_exposure(st, rgb, lens_filter, dev):
+    xyz = torch.tensor(spectral.SRGB_TO_XYZ @ np.asarray(rgb), dtype=torch.float32, device=dev).view(3, 1, 1)
+    e = expose(xyz, torch.zeros(3, 1, 1, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed,
+               lens_filter=lens_filter, highlight_boost=1, halation=0, bloom=0)
+    return float(e[0, 0, 0])
+
+
+def test_bw_contrast_filters_darken_skies_and_lighten_reds(dev):
+    st = stock.load("hp5")
+    sky, red, foliage = (0.15, 0.3, 0.8), (0.6, 0.06, 0.05), (0.12, 0.25, 0.06)
+
+    def ratio(f, a, b):
+        return _patch_exposure(st, a, f, dev) / _patch_exposure(st, b, f, dev)
+
+    # Sky relative to a red object: each warmer filter darkens it further.
+    r = [ratio(f, sky, red) for f in ("none", "yellow", "orange", "red")]
+    assert r[0] > r[1] > r[2] > r[3]
+    assert r[0] / r[3] > 4.0  # the red filter separates them by more than two stops
+    # The green filter lightens foliage relative to reds.
+    assert ratio("green", foliage, red) > 2.0 * ratio("none", foliage, red)
+
+
+def test_bw_scans_to_neutral_grey(dev):
+    st = stock.load("hp5")
+    xyz = torch.tensor(spectral.white_xyz(5500) * 0.18, dtype=torch.float32, device=dev).view(3, 1, 1).expand(3, 4, 4).contiguous()
+    e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=400, lens_filter="none",
+               highlight_boost=1, halation=0, bloom=0)
+    for scanner in ("neutral", "frontier", "noritsu"):
+        pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0, scanner=scanner, wb_kelvin=3000, tint=5))
+        px = pos[:, 0, 0].cpu().numpy()
+        assert px.max() - px.min() < 1e-6  # white balance and tint don't tint B&W
+
+
+@pytest.mark.parametrize("scanner", ["frontier", "noritsu"])
+def test_scanner_presets_change_the_look_but_keep_grey(scanner, dev):
+    st = stock.load("portra400")
+    w = spectral.white_xyz(st.balance_kelvin)
+    levels = torch.tensor([0.03, 0.18, 0.7], device=dev)
+    xyz = (torch.tensor(w / w[1], dtype=torch.float32, device=dev).view(3, 1, 1) * levels.view(1, 1, 3)).contiguous()
+    e = expose(xyz, torch.zeros(3, 1, 3, device=dev), st, 6.0, exposure_ev=0, ei=400, lens_filter="none",
+               highlight_boost=1, halation=0, bloom=0)
+    dd = develop(e, st, 0.0)
+    base = scan(dd, st, 0.0, 6.0, ScanParams(blur_um=0)).cpu().numpy()
+    look = scan(dd, st, 0.0, 6.0, ScanParams(blur_um=0, scanner=scanner)).cpu().numpy()
+    assert np.abs(look - base).max() > 0.01
+    assert look[:, 0, 1].mean() == pytest.approx(base[:, 0, 1].mean(), rel=0.08)  # mid grey stays put
 
 
 def test_overexposure_holds_highlight_detail_on_portra(dev):

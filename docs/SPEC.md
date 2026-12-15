@@ -57,13 +57,23 @@ All internal data is scene-linear floating point.
   clipped (the light source itself), brightness is unknown: it is multiplied by the
   **light source brightness** (default ×12), because real light sources are far brighter
   than the sensor clip and halation/bloom depend on that headroom.
-- JPG/PNG: inverse sRGB transfer → linear → XYZ. White balance is baked in by the
-  camera; dynamic range is limited. The UI says so.
+- JPG/PNG/TIFF: inverse sRGB transfer → linear → XYZ, EXIF orientation applied,
+  embedded non-sRGB ICC profiles (Display P3, Adobe RGB) converted to sRGB, 16-bit TIFF
+  and 16-bit greyscale PNG kept at full depth. The camera's JPEG tone curve is ~15–20 %
+  more contrasty than sRGB through the mid-tones (measured on the D3400's embedded
+  JPEGs), so that much is undone around grey before exposing. Highlight reconstruction
+  runs as for RAW. White balance is baked in by the camera; dynamic range is limited.
+  The UI says so.
 - Preview decode uses half-size demosaic, cached per file.
 
 ### 3.2 Expose
 Controls: **exposure offset** (stops relative to meter), **rated speed / EI**,
-**lens filter** (none, 85B, 85, 80A, 80B), **auto-meter** toggle, **highlight extension**.
+**lens filter**, **auto-meter** toggle, **highlight extension**.
+
+- Lens filters: colour stocks get colour-conversion filters (85B … 80A), modelled as
+  mired shifts. B&W stocks get contrast filters (yellow K2, orange, red 25, green X1)
+  with spectral transmission curves: the layer matrix is refitted with
+  `sensitivity × transmission`, and the meter compensates the filter factor.
 
 - Film exposure `H = scene_linear × 2^ev × filter_transmission` with metered grey
   landing at log₁₀H = log₁₀(10 / EI). Shooting a stock above its box speed (e.g.
@@ -107,17 +117,25 @@ Two renderers producing the same statistics (ADR-0003):
   - B&W stocks: **silver grains** — opaque discs, Boolean model (Newson et al. 2017);
     density = −log₁₀(1 − covered fraction).
   - Pure PyTorch; runs on CUDA or CPU.
-- **Fast grain** (live preview, video): spatially correlated Gaussian noise whose
-  variance and correlation length are derived analytically from the same model.
+- **Fast grain** (live preview, video): the same model with Gaussian counts from the
+  GPU random generator (statistically equivalent, not crop-consistent).
 - Grain amplitude is calibrated so RMS granularity at a 48 µm aperture matches the
   stock's target value. Grain size is in µm, so the format (35mm vs 120) changes
   how grainy the picture looks.
 - Each frame stores a **grain seed**; "re-roll grain" changes it.
 
 ### 3.5 Scan
-Controls: **scanner** (Neutral; later Frontier-ish, Noritsu-ish presets — taste, not
+Controls: **scanner** (Neutral, Frontier-ish, Noritsu-ish presets — taste, not
 physics), **colour** (Auto / Fixed), **auto exposure** (on by default), **white balance**
 (temperature, tint), **contrast**, **saturation**, **black point**.
+
+- The scanner's optics blur transmitted light (not density) before inversion; this
+  matters where single silver grains are resolved.
+- Scanner presets: contrast and saturation factors, a hue matrix (rows sum to 1, so
+  greys stay grey), shadow/highlight tints, white point and a shadow-only black lift.
+  Frontier-ish: punchier, cyan-leaning greens and skies, cool-green shadows, warm
+  highlights. Noritsu-ish: neutral-warm, softer contrast, later highlight roll-off,
+  slightly matte blacks.
 
 - Scanner channel densities = dye crosstalk matrix · layer densities + base (orange
   mask for colour negative).
@@ -135,7 +153,8 @@ physics), **colour** (Auto / Fixed), **auto exposure** (on by default), **white 
 - Tone: blend of per-channel and hue-preserving tone mapping, so bright coloured lights
   keep their colour, with a gentle roll-off to white.
 - Then white balance, tone curve, output colour space encoding.
-- B&W stocks scan to greyscale.
+- B&W stocks scan to greyscale: colour, white balance, tint and saturation don't apply
+  (hidden in the UI); scanner presets change contrast, white point and black lift only.
 
 ### 3.6 Output
 Encode to the target colour space, 8-bit (JPEG/PNG) or 16-bit (TIFF/PNG). Metadata:

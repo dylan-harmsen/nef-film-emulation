@@ -18,8 +18,13 @@ for live preview and video.
 - Counts are drawn from a **counter-based hash of the absolute pixel position, layer,
   population and frame seed**, so grain is deterministic: a loupe crop renders exactly
   the same grain as the full frame.
-- **True grain (B&W, M1.5):** Boolean model of opaque silver discs (Newson et al. 2017),
-  density = −log₁₀(1 − covered fraction).
+- **True grain (B&W):** Boolean model of opaque silver discs (Newson et al. 2017),
+  density = −log₁₀(1 − covered fraction). Implemented on the pixel grid: a pixel's
+  transmission is Π(1 − overlap) over the grains near it, so its density is the count
+  image filtered with the kernel −log₁₀(1 − overlap), where overlap is a disc averaged
+  over centre positions within a pixel. Mean *transmission* (not density) is exact at
+  any pixel size, so the loupe and the preview agree in brightness; below ~1 µm per pixel
+  single grains show. The disc radius follows from the RMS target (HP5 Plus: 0.62 µm).
 - **Fast grain:** the Poisson draw is replaced by its Gaussian approximation (same mean
   and variance), used for live preview and video. Its noise comes from the GPU's own
   random generator seeded by (seed, origin) rather than the per-pixel hash: ~15× faster,

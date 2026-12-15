@@ -21,7 +21,7 @@ from . import library
 from . import stock as stocks
 from .darkroom import PREVIEW_LONG_EDGE, Darkroom
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings
-from .process import LENS_FILTERS
+from .process import BW_FILTERS, LENS_FILTERS, SCANNERS
 
 UI_DIST = Path(__file__).resolve().parents[2] / "ui" / "dist"
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
@@ -89,7 +89,8 @@ def info():
         **room().info(),
         "stocks": stock_list,
         "formats": list(FORMATS_LONG_EDGE_MM),
-        "filters": list(LENS_FILTERS),
+        "filters": {"color_negative": list(LENS_FILTERS), "bw_negative": ["none", *BW_FILTERS]},
+        "scanners": list(SCANNERS),
         "defaults": Settings().to_dict(),
     }
 

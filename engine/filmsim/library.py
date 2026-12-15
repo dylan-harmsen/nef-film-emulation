@@ -11,6 +11,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import rawpy
 from PIL import Image, ImageOps
 
@@ -150,6 +151,12 @@ def make_thumb(path: Path) -> bytes:
             im = im.transpose(_FLIP_TO_TRANSPOSE[flip])
     else:
         im = ImageOps.exif_transpose(Image.open(path))
+        if im.mode not in ("RGB", "RGBA", "L", "LA", "P", "CMYK") or path.suffix.lower() in (".tif", ".tiff"):
+            # 16-bit / float images: Pillow's own conversion would clip them.
+            from .decode import _read_raster
+
+            arr, _ = _read_raster(path)
+            im = Image.fromarray((np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8))
     im = im.convert("RGB")
     im.thumbnail((THUMB_PX, THUMB_PX))
     buf = io.BytesIO()

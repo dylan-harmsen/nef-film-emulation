@@ -51,8 +51,10 @@ real light sources are much brighter than the sensor clip.
 **Layer** — One light-sensitive emulsion: blue-, green- or red-sensitive in colour film;
 one panchromatic layer in B&W.
 
-**Lens filter** — Colour-correction filter in front of the lens. 85/85B warm daylight
-for tungsten film; 80A/80B cool tungsten light for daylight film.
+**Lens filter** — Filter in front of the lens. On colour film: colour-conversion filters
+(85/85B warm daylight for tungsten film; 80A/80B cool tungsten light for daylight film).
+On B&W film: **contrast filters** (yellow, orange, red, green) that change which
+colours turn light or dark — a red filter darkens blue sky and lightens skin.
 
 **Metered grey** — An 18 % reflectance surface exposed exactly as the light meter asks.
 Its film exposure is log₁₀H = log₁₀(10/EI).
@@ -75,6 +77,12 @@ with a 48 µm aperture at a given density, × 1000.
 **Roll / batch** — Several frames processed together with a shared stock and development.
 
 **Scan** — Reading the developed negative with a scanner and inverting it to a positive.
+
+**Scanner preset** — The rendering taste of a lab scanner: Neutral, Frontier-ish (Fuji:
+punchy, cool greens) or Noritsu-ish (neutral-warm, softer). A look, not physics.
+
+**Silver grain** — In B&W film the image is metallic silver: opaque grains, simulated as
+randomly placed discs (the Boolean model). Sharper and crisper than colour's dye clouds.
 
 **Sidecar** — `<file>.film.json` next to a source file, holding its settings.
 

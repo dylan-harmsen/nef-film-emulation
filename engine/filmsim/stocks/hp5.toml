@@ -1,0 +1,45 @@
+# Ilford HP5 Plus — panchromatic black & white negative, ISO 400.
+# Values are approximations from Ilford's HP5 Plus technical information sheet (spectral
+# sensitivity wedge spectrogram, characteristic curve in ILFOSOL 3 / ID-11, push
+# guidance). Lines marked `estimated` are not published by Ilford.
+name = "Ilford HP5 Plus"
+kind = "bw_negative"
+box_speed = 400
+balance_kelvin = 5500
+notes = "Classic press film: forgiving, pushes well to 1600–3200, crisp visible silver grain."
+
+[spectral]
+# One panchromatic layer: broad blue–green response, extended red, cut-off near 670 nm.
+pan = [[430, 40, 45, 0.85], [540, 35, 35, 0.75], [625, 35, 16, 1.0]]
+
+[curves]
+dmin      = [0.30]   # base + fog
+gamma     = [0.62]   # contrast index 0.62, ID-11 stock
+toe       = [-1.2]
+toe_width = [0.30]
+range     = [2.3]
+shoulder  = [2.4]
+
+[develop]
+push_gamma_per_stop = 0.13   # estimated from Ilford's push development times
+push_fog_per_stop = 0.03     # estimated
+push_speed_per_stop = 0.09   # estimated: HP5 gains real shadow speed when pushed
+interlayer = 0.0
+
+[scan]
+crosstalk = [[1.0]]
+
+[grain]
+# Opaque silver grains (Boolean model); grain size is derived from the RMS target.
+model = "silver"
+rms = 17                      # estimated (Ilford does not publish RMS; Tri-X 400 is 17)
+
+[halation]
+# Very weak: HP5 Plus has an anti-halation backing.
+strength = [0.006]
+radius_mm = [0.10, 0.30]
+weights = [0.6, 0.4]
+
+[bloom]
+strength = 0.012
+radius_mm = 0.02

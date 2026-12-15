@@ -14,7 +14,7 @@ from .export import save
 from .ops import device
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings
 from .pipeline import run as run_pipeline
-from .process import LENS_FILTERS, ScanParams
+from .process import ALL_FILTERS, SCANNERS, ScanParams
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -32,7 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     g = d.add_argument_group("expose")
     g.add_argument("--ev", type=float, default=0.0, help="exposure offset in stops")
     g.add_argument("--ei", type=float, default=None, help="rated speed (default: box speed)")
-    g.add_argument("--filter", dest="lens_filter", default="none", choices=list(LENS_FILTERS))
+    g.add_argument("--filter", dest="lens_filter", default="none", choices=ALL_FILTERS,
+                   help="colour film: 85B/80A etc. (colour conversion); B&W film: yellow/orange/red/green (contrast)")
     g.add_argument("--auto-meter", action="store_true")
     g.add_argument("--highlight-boost", type=float, default=12.0, help="how much brighter than the sensor clip light sources are assumed to be")
     g.add_argument("--halation", type=float, default=1.0, help="halation strength multiplier")
@@ -43,6 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--grain", default="true", choices=["true", "fast", "off"])
     g.add_argument("--seed", type=int, default=1)
     g = d.add_argument_group("scan")
+    g.add_argument("--scanner", default="neutral", choices=list(SCANNERS), help="lab scanner look")
     g.add_argument("--inversion", default="fixed", choices=["fixed", "auto"])
     g.add_argument("--no-auto-exposure", action="store_true", help="keep the negative's density as-is instead of normalising brightness like a lab")
     g.add_argument("--scan-ev", type=float, default=0.0)
@@ -87,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         grain=args.grain,
         seed=args.seed,
         scan=ScanParams(
+            scanner=args.scanner,
             inversion=args.inversion,
             auto_exposure=not args.no_auto_exposure,
             exposure_ev=args.scan_ev,

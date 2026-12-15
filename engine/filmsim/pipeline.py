@@ -103,7 +103,7 @@ def _expose(xyz, clipped, st, s: Settings, dec: Decoded, pixel_um: float, meter_
         ei=s.ei or st.box_speed,
         lens_filter=s.lens_filter,
         meter_gain=meter_gain,
-        highlight_boost=s.highlight_boost if dec.is_raw else 1.0,
+        highlight_boost=s.highlight_boost,
         halation=s.halation,
         bloom=s.bloom,
     )

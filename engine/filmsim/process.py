@@ -13,7 +13,7 @@ from . import spectral
 from .ops import gaussian_blur
 from .stock import Curve, Stock
 
-LENS_FILTERS = {  # mired shift
+LENS_FILTERS = {  # colour-conversion filters for colour film: mired shift
     "none": 0.0,
     "85B": 131.0,
     "85": 112.0,
@@ -24,6 +24,8 @@ LENS_FILTERS = {  # mired shift
     "80B": -112.0,
     "80A": -131.0,
 }
+BW_FILTERS = list(spectral.CONTRAST_FILTERS)  # contrast filters for B&W film (spectral)
+ALL_FILTERS = list(LENS_FILTERS) + BW_FILTERS
 
 GREY = 0.18
 LOG_GREY = math.log10(GREY)
@@ -130,9 +132,9 @@ def expose(
 
     gain = 2.0**exposure_ev * (st.box_speed / ei) * meter_gain
 
-    m = torch.tensor(st.xyz_to_layers, device=dev, dtype=xyz.dtype)
+    m = torch.tensor(st.layer_matrix(lens_filter), device=dev, dtype=xyz.dtype)
     e = torch.einsum("lc,chw->lhw", m, xyz)
-    filt = torch.tensor(st.filter_gains(LENS_FILTERS[lens_filter]), device=dev, dtype=xyz.dtype)
+    filt = torch.tensor(st.filter_gains(LENS_FILTERS.get(lens_filter, 0.0)), device=dev, dtype=xyz.dtype)
     e = (e * (gain * filt).view(-1, 1, 1)).clamp_min(1e-7)
 
     # Halation: light reaching the base reflects back, mostly into the red (bottom) layer.
@@ -182,8 +184,47 @@ def develop_reference(st: Stock, push: float, log_e: float, dev: torch.device) -
 # --- Scan -------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Scanner:
+    """A lab scanner's rendering taste (SPEC §3.5): not physics, a look."""
+
+    contrast: float = 1.0
+    saturation: float = 1.0
+    white_stops: float = 2.7  # where display white sits above grey; higher = softer highlights
+    matrix: tuple = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))  # linear RGB, rows sum to 1
+    shadow_tint: tuple = (0.0, 0.0, 0.0)  # per-channel gain offsets in the shadows
+    highlight_tint: tuple = (0.0, 0.0, 0.0)  # ... and in the highlights
+    black_lift: float = 0.0
+
+
+SCANNERS = {
+    "neutral": Scanner(),
+    # Fuji Frontier-ish: punchy, cooler cyan-leaning greens and skies, cool-green shadows,
+    # slightly warm highlights.
+    "frontier": Scanner(
+        contrast=1.08,
+        saturation=1.10,
+        matrix=((1.04, -0.02, -0.02), (-0.03, 1.02, 0.01), (-0.02, 0.05, 0.97)),
+        shadow_tint=(-0.05, 0.015, 0.02),
+        highlight_tint=(0.02, 0.0, -0.025),
+    ),
+    # Noritsu-ish: neutral-warm, true reds, softer contrast and highlight roll-off,
+    # slightly lifted shadows.
+    "noritsu": Scanner(
+        contrast=0.95,
+        saturation=1.04,
+        white_stops=3.0,
+        matrix=((1.03, -0.02, -0.01), (-0.01, 1.01, 0.0), (0.0, -0.02, 1.02)),
+        shadow_tint=(0.015, 0.0, -0.015),
+        highlight_tint=(0.025, 0.006, -0.025),
+        black_lift=0.008,
+    ),
+}
+
+
 @dataclass
 class ScanParams:
+    scanner: str = "neutral"  # rendering preset, see SCANNERS
     inversion: str = "fixed"  # colour: "fixed" keeps the film's cast, "auto" neutralises it like a lab
     auto_exposure: bool = True  # normalise brightness like a lab scan (independent of colour)
     exposure_ev: float = 0.0
@@ -201,14 +242,14 @@ def channel_density(dd: torch.Tensor, st: Stock) -> torch.Tensor:
     return base + torch.einsum("cl,lhw->chw", x, dd)
 
 
-WHITE_STOPS = 2.7  # scanner white point, stops above grey
+WHITE_STOPS = 2.7  # default scanner white point, stops above grey
 
 
-def _tone(x: torch.Tensor, contrast: float) -> torch.Tensor:
+def _tone(x: torch.Tensor, contrast: float, white_stops: float = WHITE_STOPS) -> torch.Tensor:
     """Contrast around grey, then an extended-Reinhard shoulder that keeps grey at 0.18
-    and reaches display white WHITE_STOPS above grey (like a lab scanner's white point)."""
+    and reaches display white `white_stops` above grey (like a lab scanner's white point)."""
     x = GREY * (x.clamp_min(0.0) / GREY) ** contrast
-    xw = GREY * 2.0**WHITE_STOPS
+    xw = GREY * 2.0**white_stops
 
     def f(z, w):
         return z * (1.0 + z / (w * w)) / (1.0 + z)
@@ -225,7 +266,7 @@ def _tone(x: torch.Tensor, contrast: float) -> torch.Tensor:
 def invert(dd: torch.Tensor, st: Stock, push: float, pixel_um: float, black_point: float, blur_um: float) -> torch.Tensor:
     """Negative -> linear positive per channel, anchored so metered grey -> 0.18."""
     dev = dd.device
-    d = channel_density(dd, st)
+    d = _scanner_optics(channel_density(dd, st), pixel_um, blur_um)
     ref = channel_density(develop_reference(st, push, 0.0, dev), st)
     hi = channel_density(develop_reference(st, push, 0.15, dev), st)
     lo = channel_density(develop_reference(st, push, -0.15, dev), st)
@@ -236,7 +277,16 @@ def invert(dd: torch.Tensor, st: Stock, push: float, pixel_um: float, black_poin
     floor = GREY * 10.0 ** ((base - ref) / gamma)
     bp = black_point * floor
     pos = (pos - bp) * GREY / (GREY - bp)
-    return gaussian_blur(pos, blur_um / pixel_um)
+    return pos
+
+
+def _scanner_optics(d: torch.Tensor, pixel_um: float, blur_um: float) -> torch.Tensor:
+    """The scanner's lens blurs transmitted light, not density: matters where single
+    opaque silver grains are resolved (loupe on B&W film)."""
+    if blur_um / pixel_um < 0.05:
+        return d
+    t = gaussian_blur(10.0 ** (-d), blur_um / pixel_um)
+    return -torch.log10(t.clamp_min(1e-5))
 
 
 @dataclass
@@ -282,30 +332,47 @@ def scan(
     pos = invert(dd, st, push, pixel_um, p.black_point, p.blur_um)
     if p.inversion == "auto":
         pos = _auto_colour(pos, cast_gains, stats.blacks)
-    pos = pos * stats.exposure_gain
+    pos = pos * (stats.exposure_gain * 2.0**p.exposure_ev)
+    sc = SCANNERS.get(p.scanner, SCANNERS["neutral"])
+    contrast = p.contrast * sc.contrast
 
-    if pos.shape[0] == 1:
-        pos = pos.expand(3, -1, -1)
+    if pos.shape[0] == 1:  # B&W: one silver image, no colour controls
+        out = _tone(pos, contrast, sc.white_stops).expand(3, -1, -1)
+        return _lift(out, sc.black_lift)
+
     gains = spectral.kelvin_to_srgb_gains(p.wb_kelvin) * np.array([1.0, 2.0 ** (-0.1 * p.tint), 1.0])
     gains = gains / gains[1]
-    pos = pos * torch.tensor(gains * 2.0**p.exposure_ev, device=dev, dtype=pos.dtype).view(3, 1, 1)
+    pos = pos * torch.tensor(gains, device=dev, dtype=pos.dtype).view(3, 1, 1)
+    if sc.matrix != SCANNERS["neutral"].matrix:
+        pos = torch.einsum("ij,jhw->ihw", torch.tensor(sc.matrix, device=dev, dtype=pos.dtype), pos)
 
     luma = torch.tensor(REC709_LUMA, device=dev, dtype=pos.dtype).view(3, 1, 1)
     y = (pos * luma).sum(0, keepdim=True)
-    pos = y + p.saturation * (pos - y)
-    return _tone_rgb(pos, p.contrast)
+    pos = y + p.saturation * sc.saturation * (pos - y)
+    out = _tone_rgb(pos, contrast, sc.white_stops)
+    if any(sc.shadow_tint) or any(sc.highlight_tint):
+        y = (out * luma).sum(0, keepdim=True).clamp(0.0, 1.0)
+        sh = torch.tensor(sc.shadow_tint, device=dev, dtype=out.dtype).view(3, 1, 1)
+        hi = torch.tensor(sc.highlight_tint, device=dev, dtype=out.dtype).view(3, 1, 1)
+        out = out * (1.0 + sh * (1.0 - y) ** 3 + hi * y**2)
+    return _lift(out, sc.black_lift)
+
+
+def _lift(out: torch.Tensor, lift: float) -> torch.Tensor:
+    """Matte blacks: raise the deepest shadows only, leaving mid-tones alone."""
+    return out if lift == 0 else out + lift * (1.0 - out.clamp(0.0, 1.0)) ** 6
 
 
 HUE_PRESERVE = 0.65  # blend of hue-preserving vs per-channel tone mapping
 
 
-def _tone_rgb(pos: torch.Tensor, contrast: float) -> torch.Tensor:
+def _tone_rgb(pos: torch.Tensor, contrast: float, white_stops: float = WHITE_STOPS) -> torch.Tensor:
     """Per-channel tone mapping desaturates and hue-shifts bright colours (e.g. skin turns
     orange-white, blue lights turn magenta-white); the hue-preserving version keeps the
     colour of lights. A blend of the two, with a gentle roll to white at the very top."""
-    per_channel = _tone(pos, contrast)
+    per_channel = _tone(pos, contrast, white_stops)
     peak = pos.amax(dim=0, keepdim=True).clamp_min(1e-6)
-    hue_kept = pos.clamp_min(0.0) * (_tone(peak, contrast) / peak)
+    hue_kept = pos.clamp_min(0.0) * (_tone(peak, contrast, white_stops) / peak)
     out = torch.lerp(per_channel, hue_kept, HUE_PRESERVE)
     luma = torch.tensor(REC709_LUMA, device=pos.device, dtype=pos.dtype).view(3, 1, 1)
     y_out = (out * luma).sum(0, keepdim=True)

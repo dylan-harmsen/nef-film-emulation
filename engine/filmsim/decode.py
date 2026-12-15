@@ -5,12 +5,14 @@ See SPEC §3.1 and ADR-0004.
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import rawpy
-from PIL import Image
+import tifffile
+from PIL import Image, ImageCms, ImageOps
 
 from .spectral import SRGB_TO_XYZ
 
@@ -89,16 +91,96 @@ def _srgb_to_linear(v: np.ndarray) -> np.ndarray:
     return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
 
 
+def _orient(arr: np.ndarray, orientation: int) -> np.ndarray:
+    """Apply an EXIF orientation (1–8) to an (H, W, C) array."""
+    ops = {
+        2: lambda a: a[:, ::-1],
+        3: lambda a: a[::-1, ::-1],
+        4: lambda a: a[::-1],
+        5: lambda a: np.swapaxes(a, 0, 1),
+        6: lambda a: np.rot90(a, -1),
+        7: lambda a: np.rot90(a, 1)[::-1],
+        8: lambda a: np.rot90(a, 1),
+    }
+    return np.ascontiguousarray(ops[orientation](arr)) if orientation in ops else arr
+
+
+_SRGB_PROFILE = None
+
+
+def _to_srgb_profile(img: Image.Image) -> tuple[Image.Image, str | None]:
+    """Convert 8-bit images with an embedded non-sRGB ICC profile (Display P3 from
+    phones, Adobe RGB) to sRGB. Returns the image and a note when converted."""
+    global _SRGB_PROFILE
+    icc = img.info.get("icc_profile")
+    if not icc or img.mode not in ("RGB", "RGBA", "L"):
+        return img, None
+    try:
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        name = ImageCms.getProfileDescription(src).strip()
+        if "srgb" in name.lower().replace(" ", ""):
+            return img, None
+        _SRGB_PROFILE = _SRGB_PROFILE or ImageCms.createProfile("sRGB")
+        return ImageCms.profileToProfile(img.convert("RGB"), src, _SRGB_PROFILE, outputMode="RGB"), f"Converted from {name} to sRGB."
+    except (OSError, ImageCms.PyCMSError):
+        return img, None
+
+
+def _read_raster(path: Path) -> tuple[np.ndarray, list[str]]:
+    """(H, W, 3) float32 sRGB-encoded 0..1, upright. 16-bit TIFFs and 16-bit greyscale
+    PNGs keep their depth (Pillow reduces 16-bit RGB PNGs to 8 bits)."""
+    notes: list[str] = []
+    orientation = 1
+    if path.suffix.lower() in (".tif", ".tiff"):
+        with tifffile.TiffFile(path) as tf:
+            page = tf.pages[0]
+            arr = page.asarray()
+            tag = page.tags.get("Orientation")
+            orientation = int(tag.value) if tag else 1
+            if page.planarconfig == tifffile.PLANARCONFIG.SEPARATE and arr.ndim == 3:
+                arr = np.moveaxis(arr, 0, -1)
+    else:
+        with Image.open(path) as im:
+            if im.mode.startswith("I;16") or im.mode in ("I", "F"):
+                orientation = int(im.getexif().get(0x0112, 1) or 1)
+                arr = np.asarray(im)
+                if im.mode == "I":
+                    arr = np.clip(arr, 0, 65535).astype(np.uint16)
+            else:
+                im = ImageOps.exif_transpose(im)
+                im, note = _to_srgb_profile(im)
+                if note:
+                    notes.append(note)
+                return np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0, notes
+    if np.issubdtype(arr.dtype, np.integer):
+        arr = arr.astype(np.float32) / float(np.iinfo(arr.dtype).max)
+    else:
+        arr = np.clip(arr.astype(np.float32), 0.0, 1.0)
+    if arr.ndim == 2:
+        arr = arr[..., None]
+    if arr.shape[-1] in (2, 4):  # drop alpha
+        arr = arr[..., :-1]
+    if arr.shape[-1] == 1:
+        arr = np.repeat(arr, 3, axis=-1)
+    return _orient(arr[..., :3], orientation), notes
+
+
+# Camera JPEGs carry a tone curve that is ~15–20 % more contrasty through the mid-tones
+# than plain sRGB (measured: D3400 NEFs against their embedded JPEGs). Film then adds its
+# own curve, so undo that much around grey before exposing.
+RASTER_CONTRAST = 0.85
+
+
+def _unrender(lin: np.ndarray) -> np.ndarray:
+    return 0.18 * (np.maximum(lin, 0.0) / 0.18) ** RASTER_CONTRAST
+
+
 def decode_raster(path: Path, half_size: bool = False) -> Decoded:
-    img = Image.open(path)
-    img = img.convert("RGB") if img.mode not in ("RGB", "I;16", "I;16B") else img
-    arr = np.asarray(img)
-    scale = 65535.0 if arr.dtype == np.uint16 else 255.0
-    arr = arr.astype(np.float32) / scale
+    arr, notes = _read_raster(path)
     if half_size:
         h, w = arr.shape[:2]
         arr = arr[: h - h % 2, : w - w % 2].reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
-    lin = _srgb_to_linear(arr)
+    lin = _unrender(_srgb_to_linear(arr)).astype(np.float32)
     clipped = np.ascontiguousarray((arr >= CLIP_THRESHOLD).transpose(2, 0, 1)).astype(np.uint8)
     xyz = np.einsum("ij,hwj->ihw", SRGB_TO_XYZ.astype(np.float32), lin)
     # An sRGB-encoded metered grey sits at ~0.46 code value (0.18 linear) already.
@@ -107,8 +189,8 @@ def decode_raster(path: Path, half_size: bool = False) -> Decoded:
         clipped=clipped,
         is_raw=False,
         source=path,
-        clip_level=float(_srgb_to_linear(np.float32(CLIP_THRESHOLD))),
-        notes=["Limited dynamic range: JPG/PNG input has clipped highlights and the camera's white balance baked in."],
+        clip_level=float(_unrender(_srgb_to_linear(np.float32(CLIP_THRESHOLD)))),
+        notes=["Limited dynamic range: JPG/PNG input has clipped highlights and the camera's white balance baked in."] + notes,
     )
 
 
