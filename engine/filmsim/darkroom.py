@@ -1,0 +1,269 @@
+"""Long-lived engine service for the GUI: decode caches, a GPU lock, previews, loupe
+crops and a background render queue."""
+
+from __future__ import annotations
+
+import io
+import itertools
+import threading
+import time
+import traceback
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from . import export
+from .decode import Decoded, decode
+from .ops import device
+from .pipeline import STATS_LONG_EDGE, FrameStats, Settings, measure, run, upload
+
+PREVIEW_LONG_EDGE = 1600
+
+
+class _LRU:
+    def __init__(self, capacity: int):
+        self.cap = capacity
+        self.d: OrderedDict = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            if key in self.d:
+                self.d.move_to_end(key)
+                return self.d[key]
+        return None
+
+    def put(self, key, value):
+        with self.lock:
+            self.d[key] = value
+            self.d.move_to_end(key)
+            while len(self.d) > self.cap:
+                self.d.popitem(last=False)
+
+
+def jpeg(img: np.ndarray, quality: int = 88) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(np.round(np.clip(img, 0, 1) * 255).astype(np.uint8), "RGB").save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+@dataclass
+class Job:
+    id: int
+    path: str
+    name: str
+    settings: dict
+    output_dir: str
+    file_type: str
+    quality: int
+    long_edge: int | None
+    state: str = "queued"  # queued | running | done | error | cancelled
+    stage: str = ""
+    progress: float = 0.0
+    output: str | None = None
+    error: str | None = None
+    created: float = field(default_factory=time.time)
+
+    def public(self) -> dict:
+        d = asdict(self)
+        d.pop("settings")
+        return d
+
+
+class Darkroom:
+    def __init__(self):
+        self.gpu = threading.Lock()
+        self._half = _LRU(8)
+        self._full = _LRU(2)
+        self._stats = _LRU(64)
+        self._gpu = _LRU(4)  # downscaled frames already on the GPU
+        self._decode_locks: dict[tuple, threading.Lock] = {}
+        self._decode_locks_guard = threading.Lock()
+        self._latest: dict[str, int] = {}
+        self.jobs: list[Job] = []
+        self._job_ids = itertools.count(1)
+        self._jobs_cv = threading.Condition()
+        threading.Thread(target=self._worker, daemon=True, name="render-queue").start()
+
+    # --- decoding -----------------------------------------------------------------
+
+    def _decoded(self, path: str, half: bool) -> Decoded:
+        p = Path(path)
+        key = (str(p), p.stat().st_mtime, half)
+        cache = self._half if half else self._full
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        with self._decode_locks_guard:
+            lock = self._decode_locks.setdefault(key, threading.Lock())
+        with lock:  # don't decode the same file twice concurrently
+            hit = cache.get(key)
+            if hit is None:
+                hit = decode(p, half_size=half)
+                cache.put(key, hit)
+        return hit
+
+    def _on_device(self, path: str, long_edge: int):
+        p = Path(path)
+        key = (str(p), p.stat().st_mtime, long_edge)
+        hit = self._gpu.get(key)
+        if hit is None:
+            hit = upload(self._decoded(path, half=True), long_edge)
+            self._gpu.put(key, hit)
+        return hit
+
+    def stats(self, path: str, s: Settings) -> FrameStats:
+        """Whole-frame measurements, always from the half-size decode so every view agrees."""
+        d = s.to_dict()
+        d.pop("seed", None)
+        d.pop("grain", None)
+        key = (path, repr(d))
+        hit = self._stats.get(key)
+        if hit is None:
+            dec = self._decoded(path, half=True)
+            with self.gpu:
+                hit = measure(dec, s, proxy=self._on_device(path, STATS_LONG_EDGE))
+            self._stats.put(key, hit)
+        return hit
+
+    # --- interactive ----------------------------------------------------------------
+
+    def is_stale(self, channel: str, seq: int) -> bool:
+        return seq < self._latest.get(channel, -1)
+
+    def claim(self, channel: str, seq: int) -> None:
+        if seq > self._latest.get(channel, -1):
+            self._latest[channel] = seq
+
+    def preview(self, path: str, s: Settings, view: str, long_edge: int, channel: str = "", seq: int = 0) -> tuple[bytes, dict] | None:
+        self.claim(channel, seq)
+        dec = self._decoded(path, half=True)
+        stats = self.stats(path, s)
+        with self.gpu:
+            if channel and self.is_stale(channel, seq):
+                return None  # a newer request for this view is already waiting
+            res = run(
+                dec,
+                s,
+                long_edge=long_edge,
+                source=self._on_device(path, long_edge),
+                want_negative=view == "negative",
+                want_digital=view == "digital",
+                stats=stats,
+                grain_mode="fast" if s.grain != "off" else "off",
+            )
+        img = {"positive": res.positive, "negative": res.negative, "digital": res.digital}[view]
+        info = {
+            "timings": {k: round(v * 1000) for k, v in res.timings.items()},
+            "width": int(img.shape[1]),
+            "height": int(img.shape[0]),
+            "full_width": int(dec.xyz.shape[2] * 2),
+            "full_height": int(dec.xyz.shape[1] * 2),
+            "notes": dec.notes,
+        }
+        return jpeg(img, 85), info
+
+    def loupe(self, path: str, s: Settings, cx: float, cy: float, size: int, zoom: int) -> tuple[bytes, dict]:
+        """A 100 % (or zoomed) crop with true grain, centred on (cx, cy) in 0..1 image coords."""
+        dec = self._decoded(path, half=False)
+        stats = self.stats(path, s)
+        h, w = dec.xyz.shape[1:]
+        cs = max(16, size // zoom)
+        y0 = int(np.clip(cy * h - cs / 2, 0, h - cs))
+        x0 = int(np.clip(cx * w - cs / 2, 0, w - cs))
+        with self.gpu:
+            res = run(dec, s, crop=(y0, x0, cs, cs), zoom=zoom, stats=stats)
+        info = {"x0": x0, "y0": y0, "size": cs, "zoom": zoom, "pixel_um": round(res.pixel_um, 2)}
+        return jpeg(res.positive, 92), info
+
+    # --- render queue -----------------------------------------------------------------
+
+    def enqueue(self, items: list[dict], output: dict) -> list[Job]:
+        new = []
+        for it in items:
+            src = Path(it["path"])
+            out_dir = output.get("dir") or str(src.parent / "developed")
+            job = Job(
+                id=next(self._job_ids),
+                path=str(src),
+                name=src.name,
+                settings=it["settings"],
+                output_dir=out_dir,
+                file_type=output.get("type", "jpg"),
+                quality=int(output.get("quality", 95)),
+                long_edge=output.get("long_edge") or None,
+            )
+            new.append(job)
+        with self._jobs_cv:
+            self.jobs.extend(new)
+            self._jobs_cv.notify()
+        return new
+
+    def cancel(self, job_id: int) -> None:
+        with self._jobs_cv:
+            for j in self.jobs:
+                if j.id == job_id and j.state in ("queued", "running"):
+                    j.state = "cancelled" if j.state == "queued" else j.state
+                    j.error = "cancel requested"
+
+    def clear_finished(self) -> None:
+        with self._jobs_cv:
+            self.jobs = [j for j in self.jobs if j.state in ("queued", "running")]
+
+    def _next_job(self) -> Job:
+        with self._jobs_cv:
+            while True:
+                for j in self.jobs:
+                    if j.state == "queued":
+                        j.state = "running"
+                        return j
+                self._jobs_cv.wait()
+
+    def _worker(self) -> None:
+        while True:
+            job = self._next_job()
+            try:
+                self._render(job)
+            except Exception as exc:  # report, keep the queue alive
+                job.state = "error"
+                job.error = f"{type(exc).__name__}: {exc}"
+                traceback.print_exc()
+
+    def _render(self, job: Job) -> None:
+        def step(stage: str, progress: float):
+            if job.error == "cancel requested":
+                raise _Cancelled()
+            job.stage, job.progress = stage, progress
+
+        try:
+            s = Settings.from_dict(job.settings)
+            step("loading", 0.05)
+            dec = self._decoded(job.path, half=False)
+            step("metering", 0.3)
+            stats = self.stats(job.path, s)
+            step("developing", 0.4)
+            with self.gpu:
+                res = run(dec, s, long_edge=job.long_edge, stats=stats)
+            step("saving", 0.9)
+            stem = Path(job.path).stem
+            out = Path(job.output_dir) / f"{stem}_{s.stock}.{job.file_type}"
+            export.save(res.positive, out, Path(job.path), s.to_dict(), job.quality)
+            job.output, job.progress, job.stage, job.state = str(out), 1.0, "done", "done"
+        except _Cancelled:
+            job.state, job.stage = "cancelled", "cancelled"
+
+    def info(self) -> dict:
+        dev = device()
+        name = "CPU"
+        if dev.type == "cuda":
+            import torch
+
+            name = torch.cuda.get_device_name(0)
+        return {"device": dev.type, "device_name": name}
+
+
+class _Cancelled(Exception):
+    pass

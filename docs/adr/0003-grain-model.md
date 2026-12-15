@@ -21,7 +21,10 @@ for live preview and video.
 - **True grain (B&W, M1.5):** Boolean model of opaque silver discs (Newson et al. 2017),
   density = −log₁₀(1 − covered fraction).
 - **Fast grain:** the Poisson draw is replaced by its Gaussian approximation (same mean
-  and variance), used for live preview and video.
+  and variance), used for live preview and video. Its noise comes from the GPU's own
+  random generator seeded by (seed, origin) rather than the per-pixel hash: ~15× faster,
+  repeatable for a frame and seed, but not crop-consistent. That's acceptable because
+  crops (the loupe) always use true grain.
 - Amplitude is calibrated analytically so RMS granularity at a 48 µm aperture and net
   density 1.0 matches the stock's target value.
 - Pure PyTorch: runs on CUDA, and also on CPU (slowly) with no separate code path.

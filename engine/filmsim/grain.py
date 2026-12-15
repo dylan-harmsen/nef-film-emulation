@@ -41,7 +41,13 @@ def split_populations(dd: torch.Tensor, g: Grain) -> tuple[torch.Tensor, torch.T
 
 
 def _sample_counts(mu: torch.Tensor, key: int, origin: tuple[int, int], exact: bool) -> torch.Tensor:
-    """Poisson (exact) or Gaussian-approximated (fast) counts with mean mu, hashed per pixel."""
+    """Poisson (exact) counts hashed per absolute pixel, or Gaussian-approximated (fast)
+    counts from the device RNG: repeatable per frame and seed, but not crop-consistent."""
+    if not exact:
+        gen = torch.Generator(device=mu.device).manual_seed((key * 2654435761 + origin[0] * 40503 + origin[1]) & 0x7FFFFFFFFFFF)
+        z = torch.randn(mu.shape, generator=gen, device=mu.device, dtype=mu.dtype)
+        # Unclamped so the mean stays exact; the Gaussian may dip below zero at tiny means.
+        return mu + torch.sqrt(mu) * z
     out = torch.empty_like(mu)
     h, w = mu.shape
     cols = (torch.arange(w, device=mu.device, dtype=torch.int64) + origin[1]).view(1, -1)
@@ -52,10 +58,6 @@ def _sample_counts(mu: torch.Tensor, key: int, origin: tuple[int, int], exact: b
         u2 = hashed_uniform(rows, cols, key * 2 + 1).float()
         z = torch.sqrt(-2.0 * torch.log(u1)) * torch.cos(2.0 * math.pi * u2)
         normal = m + torch.sqrt(m) * z
-        if not exact:
-            # Unclamped so the mean stays exact; the Gaussian may dip below zero at tiny means.
-            out[r0 : r0 + m.shape[0]] = normal
-            continue
         small = m <= POISSON_EXACT_MAX_MEAN
         ms = torch.where(small, m, torch.zeros_like(m))
         # Inverse-CDF Poisson from u2 for small means.

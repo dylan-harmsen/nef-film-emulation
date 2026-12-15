@@ -117,7 +117,7 @@ def expose(
     exposure_ev: float,
     ei: float,
     lens_filter: str,
-    auto_meter: bool,
+    meter_gain: float = 1.0,
     highlight_boost: float,
     halation: float,
     bloom: float,
@@ -128,9 +128,7 @@ def expose(
         c2x = spectral.SRGB_TO_XYZ if cam_to_xyz is None else cam_to_xyz
         xyz = extend_highlights(xyz, clipped, c2x, clip_level, pixel_um, highlight_boost)
 
-    gain = 2.0**exposure_ev * (st.box_speed / ei)
-    if auto_meter:
-        gain *= auto_meter_gain(xyz[1])
+    gain = 2.0**exposure_ev * (st.box_speed / ei) * meter_gain
 
     m = torch.tensor(st.xyz_to_layers, device=dev, dtype=xyz.dtype)
     e = torch.einsum("lc,chw->lhw", m, xyz)
@@ -241,6 +239,28 @@ def invert(dd: torch.Tensor, st: Stock, push: float, pixel_um: float, black_poin
     return gaussian_blur(pos, blur_um / pixel_um)
 
 
+@dataclass
+class ScanStats:
+    """Whole-frame measurements a lab scanner makes. Measured once per frame (on a small
+    proxy) and reused, so previews, loupe crops and full renders match exactly."""
+
+    blacks: list[float]
+    exposure_gain: float
+
+
+def measure_scan(
+    dd: torch.Tensor, st: Stock, push: float, pixel_um: float, p: ScanParams, cast_gains: np.ndarray | None
+) -> ScanStats:
+    pos = invert(dd, st, push, pixel_um, p.black_point, p.blur_um)
+    blacks = [0.0] * pos.shape[0]
+    if p.inversion == "auto":
+        small = F.interpolate(pos[None], size=(120, 180), mode="area")[0].clamp_min(1e-6)
+        blacks = (torch.quantile(small.flatten(1), 0.002, dim=1) * 0.9).tolist()
+        pos = _auto_colour(pos, cast_gains, blacks)
+    gain = _auto_exposure_gain(pos) if p.auto_exposure else 1.0
+    return ScanStats(blacks=blacks, exposure_gain=gain)
+
+
 def scan(
     dd: torch.Tensor,
     st: Stock,
@@ -248,18 +268,21 @@ def scan(
     pixel_um: float,
     p: ScanParams,
     cast_gains: np.ndarray | None = None,
+    stats: ScanStats | None = None,
 ) -> torch.Tensor:
     """Developed negative -> display-linear positive (3, H, W), roughly linear sRGB.
 
     cast_gains: per-channel gains that neutralise the scene light's cast (used by auto
-    inversion), from `neutral_gains`.
+    inversion), from `neutral_gains`. stats: whole-frame scan measurements; measured
+    from `dd` when omitted.
     """
     dev = dd.device
+    if stats is None:
+        stats = measure_scan(dd, st, push, pixel_um, p, cast_gains)
     pos = invert(dd, st, push, pixel_um, p.black_point, p.blur_um)
     if p.inversion == "auto":
-        pos = _auto_colour(pos, cast_gains)
-    if p.auto_exposure:
-        pos = pos * _auto_exposure_gain(pos)
+        pos = _auto_colour(pos, cast_gains, stats.blacks)
+    pos = pos * stats.exposure_gain
 
     if pos.shape[0] == 1:
         pos = pos.expand(3, -1, -1)
@@ -295,11 +318,9 @@ AUTO_TARGET = 0.11  # centre-weighted log-mean the lab scan normalises the posit
 AUTO_HIGHLIGHT_STOPS = 2.6  # keep the scene's bright areas (97th pct) mostly below this over grey
 
 
-def _auto_colour(pos: torch.Tensor, cast_gains: np.ndarray | None) -> torch.Tensor:
+def _auto_colour(pos: torch.Tensor, cast_gains: np.ndarray | None, blacks: list[float]) -> torch.Tensor:
     """Lab-scanner colour: per-channel black point, remove most of the light's colour cast."""
-    small = F.interpolate(pos[None], size=(120, 180), mode="area")[0].clamp_min(1e-6)
-    blacks = torch.quantile(small.flatten(1), 0.002, dim=1).view(-1, 1, 1) * 0.9
-    pos = pos - blacks
+    pos = pos - torch.tensor(blacks, device=pos.device, dtype=pos.dtype).view(-1, 1, 1)
     if cast_gains is not None and pos.shape[0] == 3:
         g = torch.tensor(np.asarray(cast_gains) ** AUTO_NEUTRALISE, device=pos.device, dtype=pos.dtype)
         pos = pos * g.view(3, 1, 1)
@@ -326,6 +347,15 @@ def negative_view(dd: torch.Tensor, st: Stock) -> torch.Tensor:
     if t.shape[0] == 1:
         t = t.expand(3, -1, -1)
     return (t / 0.6).clamp(0, 1)
+
+
+def digital_view(xyz: torch.Tensor, scene_white_xyz: np.ndarray) -> torch.Tensor:
+    """The plain digital rendering (for before/after): camera white balance, same tone curve."""
+    m = torch.tensor(spectral.XYZ_TO_SRGB, device=xyz.device, dtype=xyz.dtype)
+    rgb = torch.einsum("ij,jhw->ihw", m, xyz)
+    white = spectral.XYZ_TO_SRGB @ (np.asarray(scene_white_xyz) / scene_white_xyz[1])
+    rgb = rgb / torch.tensor(white / white[1], device=xyz.device, dtype=xyz.dtype).view(3, 1, 1)
+    return _tone_rgb(rgb.clamp_min(0.0), 1.0)
 
 
 def to_srgb(lin: torch.Tensor) -> torch.Tensor:

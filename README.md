@@ -6,7 +6,7 @@ of exposing, developing and scanning real film stocks — Kodak Portra 400 and C
 Cinestill gets its red halation from the missing remjet layer.
 
 - Spec: [docs/SPEC.md](docs/SPEC.md) · Glossary: [docs/GLOSSARY.md](docs/GLOSSARY.md) · Decisions: [docs/adr/](docs/adr/)
-- Status: **M0 — engine + command line.** The GUI is milestone M1.
+- Status: **M1 — darkroom GUI + command line.** Next: Gold 200, HP5, JPG/PNG polish (M1.5), then a `.exe` (M1.6).
 
 ## Setup
 
@@ -14,9 +14,38 @@ Requires [uv](https://docs.astral.sh/uv/). An NVIDIA GPU is used when present; C
 
 ```sh
 uv sync
+cd ui && npm install && npm run build && cd ..   # GUI only; needs Node 20+
 ```
 
-## Usage
+## GUI
+
+```sh
+uv run filmsim gui            # opens http://127.0.0.1:8765 in your browser
+```
+
+Open a folder of NEFs (or JPG/PNG), pick a stock and work through **Expose → Develop →
+Grain → Scan** on the right. Each frame's settings are saved next to it as
+`<file>.film.json`, so you can close and come back. Export renders at full resolution with
+true per-grain simulation in the background (queue at the top right); output goes to a
+`developed/` folder beside the originals unless you choose another.
+
+| Key | Action |
+|---|---|
+| Space (hold) | Before: the camera's own rendering |
+| ← → | Previous / next frame |
+| Ctrl+A, click/Shift-click in the strip | Select frames; edits then apply to all of them |
+| Ctrl+C / Ctrl+V | Copy / paste settings between frames |
+| N | Negative view |
+| L | Loupe: 100 % crop with true grain (click the image to aim) |
+| B | Before/after split |
+| G | Light table (grid of the whole roll) |
+| D | Develop (export) the selected frames |
+
+The server only listens on 127.0.0.1 and requires a per-launch token, so other
+machines and web pages can't reach it. For UI development run `npm run dev` in `ui/`
+alongside `FILMSIM_TOKEN=dev uv run filmsim gui --no-browser`.
+
+## Command line
 
 ```sh
 uv run filmsim stocks

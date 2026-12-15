@@ -65,7 +65,7 @@ def test_grey_under_balance_illuminant_scans_neutral(sid, level, dev):
     w = spectral.white_xyz(st.balance_kelvin)
     xyz = torch.tensor(w / w[1] * level, dtype=torch.float32, device=dev).view(3, 1, 1).expand(3, 4, 4).contiguous()
     e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
-               auto_meter=False, highlight_boost=1, halation=0, bloom=0)
+               highlight_boost=1, halation=0, bloom=0)
     pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0))[:, 0, 0].cpu().numpy()
     # Deep shadows sit in the toe, where per-layer toe differences give a small crossover.
     assert pos.max() / pos.min() < (1.05 if level < 0.1 else 1.03)

@@ -21,6 +21,9 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="filmsim", description="Analog film emulation for RAW, JPG and PNG.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stocks", help="list film stocks")
+    gui = sub.add_parser("gui", help="start the graphical app")
+    gui.add_argument("--port", type=int, default=8765)
+    gui.add_argument("--no-browser", action="store_true")
 
     d = sub.add_parser("develop", help="develop one or more files")
     d.add_argument("inputs", nargs="+", type=Path)
@@ -59,6 +62,11 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     warnings.filterwarnings("ignore", category=UserWarning)
     args = _parser().parse_args(argv)
+    if args.cmd == "gui":
+        from .server import serve
+
+        serve(port=args.port, open_browser=not args.no_browser)
+        return 0
     if args.cmd == "stocks":
         for sid in stocks.available():
             st = stocks.load(sid)

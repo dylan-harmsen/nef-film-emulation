@@ -2,20 +2,37 @@
 
 from __future__ import annotations
 
+import math
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Literal
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from . import stock as stocks
 from .decode import Decoded
 from .grain import apply_grain
 from .ops import device, resize_long_edge
-from .process import GREY, ScanParams, develop, expose, invert, negative_view, scan, to_srgb
+from .process import (
+    GREY,
+    ScanParams,
+    ScanStats,
+    auto_meter_gain,
+    develop,
+    digital_view,
+    expose,
+    invert,
+    measure_scan,
+    negative_view,
+    scan,
+    to_srgb,
+)
 
 FORMATS_LONG_EDGE_MM = {"35mm": 36.0, "645": 56.0, "6x6": 56.0, "6x7": 70.0}
+STATS_LONG_EDGE = 1024  # proxy size for whole-frame measurements
+CROP_MARGIN_MM = 1.4  # context around a crop: halation + highlight fill reach
 
 
 @dataclass
@@ -43,17 +60,86 @@ class Settings:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
-        d = dict(d)
-        d["scan"] = ScanParams(**d.get("scan", {}))
+        """Tolerant of unknown or missing keys, so old sidecars keep loading."""
+        known = {f.name for f in fields(cls)}
+        scan_known = {f.name for f in fields(ScanParams)}
+        d = {k: v for k, v in dict(d).items() if k in known}
+        d["scan"] = ScanParams(**{k: v for k, v in dict(d.get("scan") or {}).items() if k in scan_known})
         return cls(**d)
+
+
+@dataclass
+class FrameStats:
+    """Whole-frame measurements shared by preview, loupe and final render."""
+
+    meter_gain: float
+    cast_gains: list[float] | None
+    scan: ScanStats
 
 
 @dataclass
 class Result:
     positive: np.ndarray  # (H, W, 3) float32, sRGB-encoded 0..1
     negative: np.ndarray | None
+    digital: np.ndarray | None
     timings: dict[str, float]
     pixel_um: float
+    stats: FrameStats
+
+
+def _pixel_um(s: Settings, long_edge_px: int) -> float:
+    return FORMATS_LONG_EDGE_MM[s.film_format] * 1000.0 / long_edge_px
+
+
+def _expose(xyz, clipped, st, s: Settings, dec: Decoded, pixel_um: float, meter_gain: float):
+    return expose(
+        xyz,
+        clipped,
+        st,
+        pixel_um,
+        cam_to_xyz=dec.cam_to_xyz,
+        clip_level=dec.clip_level,
+        exposure_ev=s.exposure_ev,
+        ei=s.ei or st.box_speed,
+        lens_filter=s.lens_filter,
+        meter_gain=meter_gain,
+        highlight_boost=s.highlight_boost if dec.is_raw else 1.0,
+        halation=s.halation,
+        bloom=s.bloom,
+    )
+
+
+def upload(dec: Decoded, long_edge: int | None, dev: torch.device | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """Frame data on the compute device, optionally downscaled. Callers may cache this."""
+    dev = dev or device()
+    with torch.no_grad():
+        xyz = torch.from_numpy(dec.xyz).to(dev)
+        clipped = torch.from_numpy(dec.clipped).to(dev).float()
+        if long_edge:
+            xyz = resize_long_edge(xyz, long_edge)
+            clipped = resize_long_edge(clipped, long_edge)
+    return xyz, clipped
+
+
+def measure(
+    dec: Decoded,
+    s: Settings,
+    dev: torch.device | None = None,
+    proxy: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> FrameStats:
+    """Measure metering and scanner statistics on a small, grain-free proxy
+    (`proxy` = a cached `upload(dec, STATS_LONG_EDGE)`)."""
+    dev = dev or device()
+    st = stocks.load(s.stock)
+    with torch.no_grad():
+        xyz, clipped = proxy or upload(dec, STATS_LONG_EDGE, dev)
+        meter = auto_meter_gain(xyz[1]) if s.auto_meter else 1.0
+        pixel_um = _pixel_um(s, max(dec.xyz.shape[-2:])) * max(dec.xyz.shape[-2:]) / max(xyz.shape[-2:])
+        e = _expose(xyz, clipped, st, s, dec, pixel_um, meter)
+        dd = develop(e, st, s.push)
+        cast = neutral_gains(st, s, dec.scene_white_xyz, dev) if s.scan.inversion == "auto" else None
+        scan_stats = measure_scan(dd, st, s.push, pixel_um, s.scan, cast)
+    return FrameStats(meter_gain=meter, cast_gains=None if cast is None else cast.tolist(), scan=scan_stats)
 
 
 def run(
@@ -61,11 +147,27 @@ def run(
     s: Settings,
     long_edge: int | None = None,
     want_negative: bool = False,
+    want_digital: bool = False,
     dev: torch.device | None = None,
+    crop: tuple[int, int, int, int] | None = None,
+    zoom: int = 1,
+    stats: FrameStats | None = None,
+    grain_mode: str | None = None,
+    source: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> Result:
+    """Develop a frame.
+
+    long_edge: downscale for previews. crop: (y0, x0, h, w) in `dec` pixel coordinates,
+    rendered with surrounding context so halation is correct; zoom > 1 renders the crop
+    on a finer film grid (grain microscope). Grain is positioned in full-frame
+    coordinates, so a crop at zoom 1 matches the full render exactly. source: a cached
+    `upload(dec, long_edge)` to skip the host-to-device copy.
+    """
     dev = dev or device()
     st = stocks.load(s.stock)
-    t = {}
+    stats = stats or measure(dec, s, dev)
+    grain_mode = grain_mode or s.grain
+    t: dict[str, float] = {}
     t0 = time.perf_counter()
 
     def mark(name):
@@ -76,43 +178,61 @@ def run(
         t[name] = now - t0
         t0 = now
 
+    full_h, full_w = dec.xyz.shape[-2:]
     with torch.no_grad():
-        xyz = torch.from_numpy(dec.xyz).to(dev)
-        clipped = torch.from_numpy(dec.clipped).to(dev).float()
-        if long_edge:
-            xyz = resize_long_edge(xyz, long_edge)
-            clipped = resize_long_edge(clipped, long_edge)
-        pixel_um = FORMATS_LONG_EDGE_MM[s.film_format] * 1000.0 / max(xyz.shape[-2:])
+        if crop is None:
+            xyz, clipped = source or upload(dec, long_edge, dev)
+            pixel_um = _pixel_um(s, max(full_h, full_w)) * max(full_h, full_w) / max(xyz.shape[-2:])
+            origin = (0, 0)
+            inner = None
+        else:
+            y0, x0, h, w = crop
+            base_um = _pixel_um(s, max(full_h, full_w))
+            margin = int(math.ceil(CROP_MARGIN_MM * 1000.0 / base_um))
+            ya, xa = max(0, y0 - margin), max(0, x0 - margin)
+            yb, xb = min(full_h, y0 + h + margin), min(full_w, x0 + w + margin)
+            xyz = torch.from_numpy(np.ascontiguousarray(dec.xyz[:, ya:yb, xa:xb])).to(dev)
+            clipped = torch.from_numpy(np.ascontiguousarray(dec.clipped[:, ya:yb, xa:xb])).to(dev).float()
+            if zoom > 1:
+                size = ((yb - ya) * zoom, (xb - xa) * zoom)
+                xyz = F.interpolate(xyz[None], size=size, mode="bilinear", align_corners=False)[0]
+                clipped = F.interpolate(clipped[None], size=size, mode="bilinear", align_corners=False)[0]
+            pixel_um = base_um / zoom
+            origin = (ya * zoom, xa * zoom)
+            inner = ((y0 - ya) * zoom, (x0 - xa) * zoom, h * zoom, w * zoom)
         mark("upload")
 
-        e = expose(
-            xyz,
-            clipped,
-            st,
-            pixel_um,
-            cam_to_xyz=dec.cam_to_xyz,
-            clip_level=dec.clip_level,
-            exposure_ev=s.exposure_ev,
-            ei=s.ei or st.box_speed,
-            lens_filter=s.lens_filter,
-            auto_meter=s.auto_meter,
-            highlight_boost=s.highlight_boost if dec.is_raw else 1.0,
-            halation=s.halation,
-            bloom=s.bloom,
-        )
-        del xyz
+        digital = to_srgb(digital_view(xyz, dec.scene_white_xyz)) if want_digital else None
+        e = _expose(xyz, clipped, st, s, dec, pixel_um, stats.meter_gain)
+        del xyz, clipped
         mark("expose")
         dd = develop(e, st, s.push)
         del e
         mark("develop")
-        if s.grain != "off":
-            dd = apply_grain(dd, st.grain, pixel_um, s.seed, exact=(s.grain == "true"))
+        if grain_mode != "off":
+            dd = apply_grain(dd, st.grain, pixel_um, s.seed, exact=(grain_mode == "true"), origin=origin)
         mark("grain")
-        gains = neutral_gains(st, s, dec.scene_white_xyz, dev) if s.scan.inversion == "auto" else None
-        neg = to_srgb(negative_view(dd, st)).permute(1, 2, 0).cpu().numpy() if want_negative else None
-        pos = to_srgb(scan(dd, st, s.push, pixel_um, s.scan, gains)).permute(1, 2, 0).contiguous().cpu().numpy()
+        cast = None if stats.cast_gains is None else np.asarray(stats.cast_gains)
+        neg = to_srgb(negative_view(dd, st)) if want_negative else None
+        pos = to_srgb(scan(dd, st, s.push, pixel_um, s.scan, cast, stats.scan))
         mark("scan")
-    return Result(positive=pos, negative=neg, timings=t, pixel_um=pixel_um)
+
+        def out(img):
+            if img is None:
+                return None
+            if inner is not None:
+                iy, ix, ih, iw = inner
+                img = img[:, iy : iy + ih, ix : ix + iw]
+            return img.permute(1, 2, 0).contiguous().cpu().numpy()
+
+        return Result(
+            positive=out(pos),
+            negative=out(neg),
+            digital=out(digital),
+            timings=t,
+            pixel_um=pixel_um,
+            stats=stats,
+        )
 
 
 def neutral_gains(st: stocks.Stock, s: Settings, white_xyz: np.ndarray, dev: torch.device) -> np.ndarray:
@@ -126,7 +246,6 @@ def neutral_gains(st: stocks.Stock, s: Settings, white_xyz: np.ndarray, dev: tor
         exposure_ev=0.0,
         ei=st.box_speed,
         lens_filter=s.lens_filter,
-        auto_meter=False,
         highlight_boost=1.0,
         halation=0.0,
         bloom=0.0,
