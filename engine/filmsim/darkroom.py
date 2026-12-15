@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import export
+from . import export, video
 from .decode import Decoded, decode
 from .ops import device
 from .pipeline import STATS_LONG_EDGE, FrameStats, Settings, measure, run, upload
@@ -60,6 +60,8 @@ class Job:
     file_type: str
     quality: int
     long_edge: int | None
+    video_codec: str = "h264"  # videos only: h264 (.mp4) | prores (.mov)
+    video_grain: str = "fast"
     state: str = "queued"  # queued | running | done | error | cancelled
     stage: str = ""
     progress: float = 0.0
@@ -80,6 +82,7 @@ class Darkroom:
         self._full = _LRU(2)
         self._stats = _LRU(64)
         self._gpu = _LRU(4)  # downscaled frames already on the GPU
+        self._vinfo = _LRU(64)  # video stream info
         self._decode_locks: dict[tuple, threading.Lock] = {}
         self._decode_locks_guard = threading.Lock()
         self._latest: dict[str, int] = {}
@@ -90,9 +93,25 @@ class Darkroom:
 
     # --- decoding -----------------------------------------------------------------
 
-    def _decoded(self, path: str, half: bool) -> Decoded:
+    def video_info(self, path: str) -> video.VideoInfo:
         p = Path(path)
-        key = (str(p), p.stat().st_mtime, half)
+        key = (str(p), p.stat().st_mtime)
+        hit = self._vinfo.get(key)
+        if hit is None:
+            hit = video.probe(p)
+            self._vinfo.put(key, hit)
+        return hit
+
+    def _frame_time(self, path: str, t: float | None) -> float | None:
+        """Videos: the frame to show (default: 20 % in), rounded so caches hit."""
+        if not video.is_video(path):
+            return None
+        return round(video.default_time(self.video_info(path)) if t is None else max(0.0, t), 3)
+
+    def _decoded(self, path: str, half: bool, t: float | None = None) -> Decoded:
+        p = Path(path)
+        t = self._frame_time(path, t)
+        key = (str(p), p.stat().st_mtime, half, t)
         cache = self._half if half else self._full
         hit = cache.get(key)
         if hit is not None:
@@ -102,26 +121,36 @@ class Darkroom:
         with lock:  # don't decode the same file twice concurrently
             hit = cache.get(key)
             if hit is None:
-                hit = decode(p, half_size=half)
+                if t is None:
+                    hit = decode(p, half_size=half)
+                else:
+                    hit = video.decode_frame(p, t, half_size=half, info=self.video_info(path))
                 cache.put(key, hit)
         return hit
 
-    def _on_device(self, path: str, long_edge: int):
+    def _on_device(self, path: str, long_edge: int, t: float | None = None):
         p = Path(path)
-        key = (str(p), p.stat().st_mtime, long_edge)
+        t = self._frame_time(path, t)
+        key = (str(p), p.stat().st_mtime, long_edge, t)
         hit = self._gpu.get(key)
         if hit is None:
-            hit = upload(self._decoded(path, half=True), long_edge)
+            hit = upload(self._decoded(path, half=True, t=t), long_edge)
             self._gpu.put(key, hit)
         return hit
 
     def stats(self, path: str, s: Settings) -> FrameStats:
-        """Whole-frame measurements, always from the half-size decode so every view agrees."""
+        """Whole-frame measurements, always from the half-size decode so every view agrees.
+        Videos: measured over the whole clip, so the preview matches the render."""
         d = s.to_dict()
         d.pop("seed", None)
         d.pop("grain", None)
         key = (path, repr(d))
         hit = self._stats.get(key)
+        if hit is None and video.is_video(path):
+            info = self.video_info(path)
+            with self.gpu:
+                hit = video.clip_stats(path, s, info)
+            self._stats.put(key, hit)
         if hit is None:
             dec = self._decoded(path, half=True)
             with self.gpu:
@@ -138,9 +167,11 @@ class Darkroom:
         if seq > self._latest.get(channel, -1):
             self._latest[channel] = seq
 
-    def preview(self, path: str, s: Settings, view: str, long_edge: int, channel: str = "", seq: int = 0) -> tuple[bytes, dict] | None:
+    def preview(
+        self, path: str, s: Settings, view: str, long_edge: int, channel: str = "", seq: int = 0, t: float | None = None
+    ) -> tuple[bytes, dict] | None:
         self.claim(channel, seq)
-        dec = self._decoded(path, half=True)
+        dec = self._decoded(path, half=True, t=t)
         stats = self.stats(path, s)
         with self.gpu:
             if channel and self.is_stale(channel, seq):
@@ -149,7 +180,7 @@ class Darkroom:
                 dec,
                 s,
                 long_edge=long_edge,
-                source=self._on_device(path, long_edge),
+                source=self._on_device(path, long_edge, t),
                 want_negative=view == "negative",
                 want_digital=view == "digital",
                 stats=stats,
@@ -164,11 +195,14 @@ class Darkroom:
             "full_height": int(dec.xyz.shape[1] * 2),
             "notes": dec.notes,
         }
+        if video.is_video(path):
+            vi = self.video_info(path)
+            info.update(full_width=vi.width, full_height=vi.height, time=self._frame_time(path, t))
         return jpeg(img, 85), info
 
-    def loupe(self, path: str, s: Settings, cx: float, cy: float, size: int, zoom: int) -> tuple[bytes, dict]:
+    def loupe(self, path: str, s: Settings, cx: float, cy: float, size: int, zoom: int, t: float | None = None) -> tuple[bytes, dict]:
         """A 100 % (or zoomed) crop with true grain, centred on (cx, cy) in 0..1 image coords."""
-        dec = self._decoded(path, half=False)
+        dec = self._decoded(path, half=False, t=t)
         stats = self.stats(path, s)
         h, w = dec.xyz.shape[1:]
         cs = max(16, size // zoom)
@@ -186,15 +220,19 @@ class Darkroom:
         for it in items:
             src = Path(it["path"])
             out_dir = output.get("dir") or str(src.parent / "developed")
+            vopt = output.get("video") or {}
+            codec = vopt.get("codec", "h264")
             job = Job(
                 id=next(self._job_ids),
                 path=str(src),
                 name=src.name,
                 settings=it["settings"],
                 output_dir=out_dir,
-                file_type=output.get("type", "jpg"),
+                file_type=video.CODECS[codec][1:] if video.is_video(src) else output.get("type", "jpg"),
                 quality=int(output.get("quality", 95)),
                 long_edge=output.get("long_edge") or None,
+                video_codec=codec,
+                video_grain=vopt.get("grain", "fast"),
             )
             new.append(job)
         with self._jobs_cv:
@@ -240,6 +278,9 @@ class Darkroom:
 
         try:
             s = Settings.from_dict(job.settings)
+            if video.is_video(job.path):
+                self._render_video(job, s, step)
+                return
             step("loading", 0.05)
             dec = self._decoded(job.path, half=False)
             step("metering", 0.3)
@@ -254,6 +295,19 @@ class Darkroom:
             job.output, job.progress, job.stage, job.state = str(out), 1.0, "done", "done"
         except _Cancelled:
             job.state, job.stage = "cancelled", "cancelled"
+
+    def _render_video(self, job: Job, s: Settings, step) -> None:
+        step("metering the clip", 0.01)
+        stats = self.stats(job.path, s)
+        out = video.output_path(Path(job.path), Path(job.output_dir), s.stock, job.video_codec)
+        started = time.time()
+
+        def progress(i: int, n: int):
+            fps = i / max(1e-6, time.time() - started)
+            step(f"frame {i}/{n} · {fps:.0f} fps", 0.02 + 0.98 * min(1.0, i / n))
+
+        video.render(job.path, s, out, codec=job.video_codec, grain=job.video_grain, stats=stats, progress=progress, gpu_lock=self.gpu)
+        job.output, job.progress, job.stage, job.state = str(out), 1.0, "done", "done"
 
     def info(self) -> dict:
         dev = device()

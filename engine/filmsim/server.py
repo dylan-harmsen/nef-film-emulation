@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import library, paths
+from . import library, paths, video
 from . import stock as stocks
 from .darkroom import PREVIEW_LONG_EDGE, Darkroom
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings
@@ -106,6 +106,15 @@ def thumb(path: str):
     return Response(thumbs.get(p), media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
 
+@app.get("/api/video_info")
+def video_info(path: str):
+    p = _image_path(path)
+    if not video.is_video(p):
+        raise HTTPException(400, "not a video")
+    vi = room().video_info(str(p))
+    return {**vi.public(), "default_time": video.default_time(vi)}
+
+
 @app.get("/api/settings")
 def get_settings(path: str):
     p = _image_path(path)
@@ -141,6 +150,7 @@ class PreviewBody(BaseModel):
     long_edge: int = PREVIEW_LONG_EDGE
     channel: str = "main"
     seq: int = 0
+    t: float | None = None  # videos: frame time in seconds
 
 
 @app.post("/api/preview")
@@ -148,7 +158,7 @@ def preview(body: PreviewBody):
     if body.view not in ("positive", "negative", "digital"):
         raise HTTPException(400, "bad view")
     p = _image_path(body.path)
-    out = room().preview(str(p), _settings(body.settings), body.view, min(max(body.long_edge, 256), 4000), body.channel, body.seq)
+    out = room().preview(str(p), _settings(body.settings), body.view, min(max(body.long_edge, 256), 4000), body.channel, body.seq, body.t)
     if out is None:
         return Response(status_code=204)
     data, meta = out
@@ -162,6 +172,7 @@ class LoupeBody(BaseModel):
     cy: float
     size: int = 384
     zoom: int = 1
+    t: float | None = None
 
 
 @app.post("/api/loupe")
@@ -169,7 +180,7 @@ def loupe(body: LoupeBody):
     if body.zoom not in (1, 2, 4):
         raise HTTPException(400, "zoom must be 1, 2 or 4")
     p = _image_path(body.path)
-    data, meta = room().loupe(str(p), _settings(body.settings), body.cx, body.cy, min(max(body.size, 64), 1024), body.zoom)
+    data, meta = room().loupe(str(p), _settings(body.settings), body.cx, body.cy, min(max(body.size, 64), 1024), body.zoom, body.t)
     return Response(data, media_type="image/jpeg", headers={"X-Meta": json.dumps(meta)})
 
 
@@ -194,6 +205,9 @@ def render(body: RenderBody):
     out = dict(body.output)
     if out.get("type") not in (None, "jpg", "tiff", "png"):
         raise HTTPException(400, "bad output type")
+    vopt = out.get("video") or {}
+    if vopt.get("codec", "h264") not in video.CODECS or vopt.get("grain", "fast") not in ("fast", "true", "off"):
+        raise HTTPException(400, "bad video options")
     jobs = room().enqueue(items, out)
     return {"jobs": [j.public() for j in jobs]}
 
@@ -218,7 +232,7 @@ def clear_jobs():
 @app.get("/api/output")
 def output(path: str):
     p = Path(path)
-    if not p.is_file() or p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+    if not p.is_file() or p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".mp4", ".mov"):
         raise HTTPException(404)
     return FileResponse(p)
 

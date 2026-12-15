@@ -142,6 +142,24 @@ def self_test(report_path: str, sample: str | None = None) -> int:
             t = time.perf_counter()
             img = run(dec, Settings(stock=sid, grain="true")).positive
             report["stocks"][sid] = {"mean": round(float(img.mean()), 4), "ms": round((time.perf_counter() - t) * 1000)}
+        # Video: the bundled ffmpeg can decode, and encode H.264 with audio.
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from . import video
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip, out = Path(tmp) / "clip.mov", Path(tmp) / "out.mp4"
+            subprocess.run(
+                [video.ffmpeg_exe(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-f", "lavfi",
+                 "-i", "sine=frequency=440", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(clip)],
+                check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+            t = time.perf_counter()
+            video.render(clip, Settings(stock="cinestill800t"), out)
+            info = video.probe(out)
+            report["video"] = {"frames": info.frames, "audio": info.audio_codec, "ms": round((time.perf_counter() - t) * 1000)}
         if sample:
             t = time.perf_counter()
             img = run(decode(sample, half_size=True), Settings(stock="cinestill800t"), long_edge=1200).positive
@@ -155,7 +173,13 @@ def self_test(report_path: str, sample: str | None = None) -> int:
             report["index_has_token"] = server.TOKEN in r.read().decode("utf-8")
         report["api_stocks"] = [s["id"] for s in info["stocks"]]
         srv.should_exit = True
-        report["ok"] = bool(report["ui_built"] and report["index_has_token"] and len(report["api_stocks"]) == len(report["stocks"]))
+        report["ok"] = bool(
+            report["ui_built"]
+            and report["index_has_token"]
+            and len(report["api_stocks"]) == len(report["stocks"])
+            and report["video"]["frames"] == 25
+            and report["video"]["audio"] == "aac"
+        )
     except Exception:
         report["error"] = traceback.format_exc()
     with open(report_path, "w", encoding="utf-8") as f:

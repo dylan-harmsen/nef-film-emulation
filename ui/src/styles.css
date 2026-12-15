@@ -434,6 +434,35 @@ footer {
   color: #f2a45c;
   text-shadow: 0 0 3px #000;
 }
+.frame-video {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.7);
+  color: #f2a45c;
+  text-transform: uppercase;
+}
+.videobar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--panel, #1b1918);
+}
+.videobar input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+.form-head {
+  font-size: 12px;
+  color: var(--muted, #a59d92);
+  margin-top: 4px;
+}
 .frame-stock {
   position: absolute;
   right: 4px;

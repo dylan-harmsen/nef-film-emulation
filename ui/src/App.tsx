@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { api, type Info, type Job, type Listing, type LoupeMeta, type OutputOptions, type PreviewMeta, type Settings, type View } from "./api";
-import { Browser, DevelopOverlay, ExportDialog, Histogram, Loupe, Queue, Strip } from "./components/Bits";
+import { api, type Info, type Job, type Listing, type LoupeMeta, type OutputOptions, type PreviewMeta, type Settings, type VideoInfo, type View } from "./api";
+import { Browser, DevelopOverlay, ExportDialog, Histogram, Loupe, Queue, Strip, VideoBar } from "./components/Bits";
 import { Segmented } from "./components/Controls";
 import { Panels, type FieldKey } from "./components/Panels";
 import { Viewer, type ViewMode } from "./components/Viewer";
@@ -55,6 +55,8 @@ export default function App() {
   });
   const [watchJob, setWatchJob] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [videoInfo, setVideoInfo] = useState<Record<string, VideoInfo>>({});
+  const [frameTime, setFrameTime] = useState<Record<string, number>>({});
   const clipboard = useRef<Settings | null>(null);
   const seq = useRef<Record<string, number>>({});
   const saveTimers = useRef<Record<string, number>>({});
@@ -137,11 +139,25 @@ export default function App() {
 
   const current = active ? settings[active] : undefined;
 
+  /* ---------- video ---------- */
+  const images = folder?.images ?? [];
+  const activeIsVideo = !!images.find((i) => i.path === active)?.video;
+  useEffect(() => {
+    if (!active || !activeIsVideo || videoInfo[active]) return;
+    api
+      .videoInfo(active)
+      .then((vi) => setVideoInfo((m) => ({ ...m, [active]: vi })))
+      .catch((e) => flash(String(e)));
+  }, [active, activeIsVideo, videoInfo]);
+  const vinfo = active && activeIsVideo ? videoInfo[active] : undefined;
+  const t = active && vinfo ? (frameTime[active] ?? vinfo.default_time) : undefined;
+  const setT = (x: number) => active && setFrameTime((m) => ({ ...m, [active]: x }));
+
   /* ---------- previews ---------- */
   const requestPreview = useCallback(
-    (view: View, path: string, s: Settings, apply: (p: Preview) => void) => {
+    (view: View, path: string, s: Settings, apply: (p: Preview) => void, time?: number) => {
       const n = (seq.current[view] = (seq.current[view] ?? 0) + 1);
-      return api.preview(path, s, view, n).then((r) => {
+      return api.preview(path, s, view, n, time).then((r) => {
         if (r && n === seq.current[view]) apply(r);
         return r;
       });
@@ -152,25 +168,26 @@ export default function App() {
   useEffect(() => {
     if (!active || !current) return;
     setBusy(true);
-    const t = window.setTimeout(() => {
-      const wants: Promise<unknown>[] = [requestPreview("positive", active, current, setPos)];
-      if (mode === "negative") wants.push(requestPreview("negative", active, current, setNeg));
+    const timer = window.setTimeout(() => {
+      const wants: Promise<unknown>[] = [requestPreview("positive", active, current, setPos, t)];
+      if (mode === "negative") wants.push(requestPreview("negative", active, current, setNeg, t));
       Promise.allSettled(wants).then((rs) => {
         setBusy(false);
         const failed = rs.find((r): r is PromiseRejectedResult => r.status === "rejected");
         if (failed) flash(`Preview failed: ${failed.reason}`);
       });
     }, 60);
-    return () => window.clearTimeout(t);
-  }, [active, current, mode, requestPreview]);
+    return () => window.clearTimeout(timer);
+  }, [active, current, mode, requestPreview, t]);
 
-  // Digital original only depends on the file.
+  // Digital original only depends on the file (and the frame of a video).
   useEffect(() => {
     if (!active || !current || (mode !== "split" && !showBefore)) return;
-    if (digitalFor.current === active) return;
-    digitalFor.current = active;
-    requestPreview("digital", active, current, setDigital);
-  }, [active, current, mode, showBefore, requestPreview]);
+    const key = `${active}@${t ?? ""}`;
+    if (digitalFor.current === key) return;
+    digitalFor.current = key;
+    requestPreview("digital", active, current, setDigital, t);
+  }, [active, current, mode, showBefore, requestPreview, t]);
 
   useEffect(() => {
     setNeg(null);
@@ -187,22 +204,22 @@ export default function App() {
       const n = ++loupeSeq.current;
       setLoupe((l) => ({ ...l, cx, cy, zoom, loading: true }));
       api
-        .loupe(active, current, cx, cy, LOUPE_SIZE, zoom)
+        .loupe(active, current, cx, cy, LOUPE_SIZE, zoom, t)
         .then((r) => n === loupeSeq.current && setLoupe({ cx, cy, zoom, url: r.url, meta: r.meta, loading: false }))
         .catch((e) => {
           setLoupe((l) => ({ ...l, loading: false }));
           flash(String(e));
         });
     },
-    [active, current],
+    [active, current, t],
   );
-  // Re-develop the loupe crop when settings change.
+  // Re-develop the loupe crop when settings (or the video frame) change.
   useEffect(() => {
     if (!loupeOn || !loupe.url) return;
-    const t = window.setTimeout(() => runLoupe(loupe.cx, loupe.cy, loupe.zoom), 350);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => runLoupe(loupe.cx, loupe.cy, loupe.zoom), 350);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current]);
+  }, [current, t]);
 
   /* ---------- jobs ---------- */
   const hasRunning = jobs.some((j) => j.state === "queued" || j.state === "running");
@@ -253,7 +270,6 @@ export default function App() {
   };
 
   /* ---------- selection ---------- */
-  const images = folder?.images ?? [];
   const onFrameClick = (e: MouseEvent, path: string) => {
     if (e.shiftKey && active) {
       const a = images.findIndex((i) => i.path === active);
@@ -313,6 +329,8 @@ export default function App() {
       else if (e.key === "b" || e.key === "B") setMode((m) => (m === "split" ? "positive" : "split"));
       else if (e.key === "l" || e.key === "L") setLoupeOn((v) => !v);
       else if (e.key === "g" || e.key === "G") setLayout((v) => (v === "strip" ? "table" : "strip"));
+      else if ((e.key === "," || e.key === ".") && vinfo && t !== undefined)
+        setT(Math.min(Math.max(0, vinfo.duration - 1 / vinfo.fps), Math.max(0, t + (e.key === "." ? 1 : -1) / vinfo.fps)));
       else if ((e.key === "d" || e.key === "D") && active) setExportFor(editTargets);
     };
     const up = (e: KeyboardEvent) => {
@@ -408,6 +426,7 @@ export default function App() {
               busy={busy}
               onPickLoupe={(cx, cy) => runLoupe(cx, cy, loupe.zoom)}
             />
+            {vinfo && t !== undefined && <VideoBar info={vinfo} t={t} onChange={setT} />}
             {meta?.notes?.length ? <div className="notice">{meta.notes.join(" ")}</div> : null}
             {loupeOn && <Loupe url={loupe.url} meta={loupe.meta} loading={loupe.loading} zoom={loupe.zoom} onZoom={(z) => runLoupe(loupe.cx, loupe.cy, z)} onClose={() => setLoupeOn(false)} />}
             {watched && (watched.path === active || editTargets.length > 1) && <DevelopOverlay negative={neg?.url ?? null} positive={pos?.url ?? null} job={watched} aspect={meta ? meta.width / meta.height : 1.5} />}
@@ -447,7 +466,7 @@ export default function App() {
 
       {queueOpen && <Queue jobs={jobs} onClose={() => setQueueOpen(false)} />}
       {browserOpen && <Browser start={folder?.path ?? null} onPick={openFolder} onClose={() => folder && setBrowserOpen(false)} />}
-      {exportFor && <ExportDialog count={exportFor.length} initial={output} folder={folder?.path ?? null} onGo={(o) => startDevelop(exportFor, o)} onClose={() => setExportFor(null)} />}
+      {exportFor && <ExportDialog count={exportFor.length} videos={exportFor.filter((p) => images.find((i) => i.path === p)?.video).length} initial={output} folder={folder?.path ?? null} onGo={(o) => startDevelop(exportFor, o)} onClose={() => setExportFor(null)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

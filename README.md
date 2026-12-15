@@ -7,7 +7,7 @@ silver grains (B&W) are simulated as grain; Cinestill gets its red halation from
 missing remjet layer.
 
 - Spec: [docs/SPEC.md](docs/SPEC.md) · Glossary: [docs/GLOSSARY.md](docs/GLOSSARY.md) · Decisions: [docs/adr/](docs/adr/)
-- Status: **M1.6 — desktop app (`filmsim.exe`).** Next: video (M2), then the spectral engine (M3).
+- Status: **M2 — video.** Next: the spectral engine (M3).
 
 ## Setup
 
@@ -25,7 +25,7 @@ uv run filmsim app            # desktop window
 uv run filmsim gui            # or: in your browser at http://127.0.0.1:8765
 ```
 
-Open a folder of NEFs (or JPG/PNG/TIFF), pick a stock and work through **Expose → Develop →
+Open a folder of NEFs (or JPG/PNG/TIFF, or MOV/MP4 videos), pick a stock and work through **Expose → Develop →
 Grain → Scan** on the right. Each frame's settings are saved next to it as
 `<file>.film.json`, so you can close and come back. Export renders at full resolution with
 true per-grain simulation in the background (queue at the top right); output goes to a
@@ -42,6 +42,7 @@ true per-grain simulation in the background (queue at the top right); output goe
 | B | Before/after split |
 | G | Light table (grid of the whole roll) |
 | D | Develop (export) the selected frames |
+| , / . | Video: previous / next frame (or drag the timeline under the picture) |
 
 The server only listens on 127.0.0.1 and requires a per-launch token, so other
 machines and web pages can't reach it. For UI development run `npm run dev` in `ui/`
@@ -61,6 +62,18 @@ for speed, an NVIDIA GPU; without one it runs on the CPU. Logs go to
 `%LOCALAPPDATA%\filmsim\filmsim.log`. `filmsim.exe --self-test report.json` checks
 the engine, GPU and server without opening a window.
 
+## Video
+
+Videos (MOV, MP4, MKV, …) show up next to photos. Pick the preview frame on the
+timeline; the whole clip is developed with the same settings, exposure and colour are
+measured over the whole clip (no flicker), and grain is fresh every frame. Output keeps
+the resolution, frame rate and audio: H.264 MP4 (camera PCM audio becomes AAC) or ProRes
+422 HQ MOV. 1080p60 develops at roughly 15 fps on an RTX 3060 Ti.
+
+```sh
+uv run filmsim develop clip.MOV --stock cinestill800t --video-codec prores
+```
+
 ## Command line
 
 ```sh
@@ -79,12 +92,13 @@ Useful options (`uv run filmsim develop -h` for all):
 | | `--auto-meter` | Re-meter frames that were badly exposed in camera |
 | | `--halation`, `--highlight-boost` | Halation strength; how bright fully clipped light sources are assumed to be |
 | Develop | `--push 1` | Push (+) or pull (−) processing in stops |
-| Grain | `--grain true\|fast\|off`, `--seed` | Grain renderer and repeatable grain pattern |
+| Grain | `--grain true\|fast\|off`, `--seed` | Grain renderer (default: true for photos, fast for video) and repeatable grain pattern |
 | Scan | `--scanner neutral\|frontier\|noritsu` | Lab scanner look |
 | | `--inversion fixed\|auto` | Colour: fixed = physical colour casts kept; auto = lab-style neutralising |
 | | `--no-auto-exposure` | Keep the negative's density instead of normalising brightness like a lab |
 | | `--wb`, `--tint`, `--contrast`, `--saturation`, `--scan-ev` | Scanner corrections |
 | Output | `--type jpg\|tiff\|png`, `--size`, `--negative` | Format, long edge in px, also save the negative |
+| | `--video-codec h264\|prores` | Video output: H.264 `.mp4` or ProRes 422 HQ `.mov` |
 
 The camera's white balance is deliberately ignored (ADR-0004): tungsten film in daylight
 comes out blue, as it does on real film. Use `--inversion auto`, `--wb` or `--filter`

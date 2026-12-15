@@ -175,8 +175,17 @@ def _unrender(lin: np.ndarray) -> np.ndarray:
     return 0.18 * (np.maximum(lin, 0.0) / 0.18) ** RASTER_CONTRAST
 
 
+RASTER_NOTE = "Limited dynamic range: JPG/PNG input has clipped highlights and the camera's white balance baked in."
+
+
 def decode_raster(path: Path, half_size: bool = False) -> Decoded:
     arr, notes = _read_raster(path)
+    return decode_rgb(arr, path, [RASTER_NOTE, *notes], half_size)
+
+
+def decode_rgb(arr: np.ndarray, source: Path, notes: list[str], half_size: bool = False) -> Decoded:
+    """Display-referred sRGB-encoded (H, W, 3) float 0..1 (camera JPEG, video frame) ->
+    scene-linear estimate."""
     if half_size:
         h, w = arr.shape[:2]
         arr = arr[: h - h % 2, : w - w % 2].reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
@@ -188,9 +197,9 @@ def decode_raster(path: Path, half_size: bool = False) -> Decoded:
         xyz=xyz,
         clipped=clipped,
         is_raw=False,
-        source=path,
+        source=source,
         clip_level=float(_unrender(_srgb_to_linear(np.float32(CLIP_THRESHOLD)))),
-        notes=["Limited dynamic range: JPG/PNG input has clipped highlights and the camera's white balance baked in."] + notes,
+        notes=notes,
     )
 
 
@@ -201,4 +210,8 @@ def decode(path: str | Path, half_size: bool = False) -> Decoded:
         return decode_raw(path, half_size)
     if ext in RASTER_EXTS:
         return decode_raster(path, half_size)
+    from . import video
+
+    if ext in video.VIDEO_EXTS:
+        return video.decode_frame(path, None, half_size)
     raise ValueError(f"Unsupported file type: {ext}")

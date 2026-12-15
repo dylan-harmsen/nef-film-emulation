@@ -15,10 +15,11 @@ import numpy as np
 import rawpy
 from PIL import Image, ImageOps
 
+from . import video
 from .decode import RASTER_EXTS, RAW_EXTS
 from .pipeline import Settings
 
-SUPPORTED = RAW_EXTS | RASTER_EXTS
+SUPPORTED = RAW_EXTS | RASTER_EXTS | video.VIDEO_EXTS
 SIDECAR_SUFFIX = ".film.json"
 SIDECAR_VERSION = 1
 THUMB_PX = 360
@@ -99,6 +100,7 @@ def browse(path: str | None) -> dict:
                         "name": e.name,
                         "path": str(e),
                         "raw": e.suffix.lower() in RAW_EXTS,
+                        "video": e.suffix.lower() in video.VIDEO_EXTS,
                         "size": e.stat().st_size,
                         "stock": sc.stock if sc else None,
                     }
@@ -135,7 +137,9 @@ class ThumbCache:
 
 
 def make_thumb(path: Path) -> bytes:
-    if path.suffix.lower() in RAW_EXTS:
+    if video.is_video(path):
+        im = Image.fromarray((video.thumbnail(path) * 255 + 0.5).astype(np.uint8))
+    elif path.suffix.lower() in RAW_EXTS:
         with rawpy.imread(str(path)) as raw:
             flip = raw.sizes.flip
             try:

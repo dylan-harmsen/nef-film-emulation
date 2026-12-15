@@ -154,6 +154,7 @@ def run(
     stats: FrameStats | None = None,
     grain_mode: str | None = None,
     source: tuple[torch.Tensor, torch.Tensor] | None = None,
+    as_tensor: bool = False,
 ) -> Result:
     """Develop a frame.
 
@@ -161,7 +162,8 @@ def run(
     rendered with surrounding context so halation is correct; zoom > 1 renders the crop
     on a finer film grid (grain microscope). Grain is positioned in full-frame
     coordinates, so a crop at zoom 1 matches the full render exactly. source: a cached
-    `upload(dec, long_edge)` to skip the host-to-device copy.
+    `upload(dec, long_edge)` to skip the host-to-device copy. as_tensor: leave the images
+    on the compute device as (H, W, 3) tensors (video encodes straight from the GPU).
     """
     dev = dev or device()
     st = stocks.load(s.stock)
@@ -223,7 +225,8 @@ def run(
             if inner is not None:
                 iy, ix, ih, iw = inner
                 img = img[:, iy : iy + ih, ix : ix + iw]
-            return img.permute(1, 2, 0).contiguous().cpu().numpy()
+            img = img.permute(1, 2, 0).contiguous()
+            return img if as_tensor else img.cpu().numpy()
 
         return Result(
             positive=out(pos),

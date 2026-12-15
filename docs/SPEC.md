@@ -197,10 +197,24 @@ before/after, arrows = prev/next frame).
 - "Develop" renders full resolution with true grain.
 
 ### 5.4 Video (M2)
-Same engine per frame. Output keeps source resolution, frame rate and audio (audio
-copied untouched). Fresh grain every frame. One set of settings per clip (no
-keyframes). Export H.264 MP4 (high bitrate) or ProRes 422 MOV. Preview a single frame;
-full render as a background, cancellable job with progress. Fast grain by default.
+Same engine per frame. Output keeps source resolution, frame rate and audio. Fresh
+grain every frame. One set of settings per clip (no keyframes). Export H.264 MP4 or
+ProRes 422 HQ MOV. Preview a single frame; full render as a background, cancellable job
+with progress. Fast grain by default.
+
+- ffmpeg comes bundled (imageio-ffmpeg). Frames are decoded to RGB (16-bit for 10-bit+
+  sources), rotated for display, and treated like camera JPEGs (§3.1): the video's
+  tone curve is partly undone and clipped highlights are reconstructed.
+- **No flicker:** metering and scanner statistics are measured once per clip, from six
+  frames spread across it, and reused for every frame and for the preview.
+- **Grain:** a fresh seed per frame (seed × 1000003 + frame number).
+- **Encoding:** H.264 High, CRF 15, preset medium (grain is noise to an encoder; "slow"
+  runs at a third of the speed), BT.709 tags, `+faststart`. ProRes 422 HQ, 10-bit
+  4:2:2. Audio is copied untouched, except for audio an MP4 can't hold (camera PCM),
+  which becomes AAC 320 kb/s; ProRes MOV always copies it.
+- Pipeline: decoding, the GPU and encoding run in parallel threads. 1080p60 develops at
+  ~15 fps on the RTX 3060 Ti (H.264 encoding of grainy frames is the limit).
+- HDR (HLG/PQ) video is read as SDR, with a notice.
 
 ## 6. Tech stack
 
@@ -225,6 +239,6 @@ Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; F
 | **M1** | GUI: FastAPI + React, live preview, Expose/Develop/Scan panels, grain loupe, sidecars, single/batch, light table, development animation. |
 | **M1.5** | Gold 200, HP5 (silver grain path), JPG/PNG input, scanner presets. |
 | **M1.6** | `.exe` packaging (pywebview + PyInstaller): one-folder build (CUDA libraries are too large for a one-file exe), native window on WebView2 with browser fallback, fixed local port so window state persists, close guard while renders run, log file in `%LOCALAPPDATA%\filmsim`, `--self-test` for build verification. |
-| **M2** | Video. |
+| **M2** | Video: MP4/MOV in, H.264 MP4 or ProRes MOV out, audio kept, clip-level metering, timeline scrubber in the GUI. |
 | **M3** | Spectral mode C. |
 | Later | Film borders, then other parked items. |

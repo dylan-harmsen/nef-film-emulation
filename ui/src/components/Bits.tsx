@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { api, type ImageEntry, type Job, type Listing, type LoupeMeta, type OutputOptions } from "../api";
+import {api, type ImageEntry, type Job, type Listing, type LoupeMeta, type OutputOptions, type VideoInfo} from "../api";
 import { Segmented } from "./Controls";
 
 /* ---------- Histogram ---------------------------------------------------------- */
@@ -123,10 +123,39 @@ export function Strip({
         >
           <img src={api.thumbUrl(im.path)} alt="" loading="lazy" draggable={false} />
           <span className="frame-no mono">{String(i + 1).padStart(2, "0")}</span>
+          {im.video && <span className="frame-video">▶ {im.name.split(".").pop()}</span>}
           {im.stock && <span className="frame-stock">{im.stock.replace("cinestill", "CS ").replace("portra", "P")}</span>}
           {layout === "table" && <span className="frame-name">{im.name}</span>}
         </button>
       ))}
+    </div>
+  );
+}
+
+/* ---------- Video timeline -------------------------------------------------------- */
+
+const clock = (x: number) => {
+  const m = Math.floor(x / 60);
+  return `${m}:${(x - m * 60).toFixed(2).padStart(5, "0")}`;
+};
+
+export function VideoBar({ info, t, onChange }: { info: VideoInfo; t: number; onChange: (t: number) => void }) {
+  const frame = 1 / info.fps;
+  const last = Math.max(0, info.duration - frame);
+  const go = (x: number) => onChange(Math.min(last, Math.max(0, Math.round(x / frame) * frame)));
+  return (
+    <div className="videobar">
+      <button className="ghost icon" onClick={() => go(t - frame)} title="Previous frame (,)">
+        ‹
+      </button>
+      <input type="range" min={0} max={last} step={frame} value={t} onChange={(e) => go(Number(e.target.value))} title="Preview frame" />
+      <button className="ghost icon" onClick={() => go(t + frame)} title="Next frame (.)">
+        ›
+      </button>
+      <span className="mono small">
+        {clock(t)} / {clock(info.duration)} · {info.fps.toFixed(2)} fps · {info.width}×{info.height}
+        {info.audio_codec ? " · ♪" : ""}
+      </span>
     </div>
   );
 }
@@ -249,30 +278,67 @@ export function Queue({ jobs, onClose }: { jobs: Job[]; onClose: () => void }) {
 
 export function ExportDialog({
   count,
+  videos,
   initial,
   folder,
   onGo,
   onClose,
 }: {
   count: number;
+  videos: number;
   initial: OutputOptions;
   folder: string | null;
   onGo: (o: OutputOptions) => void;
   onClose: () => void;
 }) {
-  const [o, setO] = useState<OutputOptions>(initial);
+  const [o, setO] = useState<OutputOptions>({ ...initial, video: initial.video ?? { codec: "h264", grain: "fast" } });
+  const vo = o.video!;
+  const photos = count - videos;
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="modal export" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>
-            Develop {count} frame{count === 1 ? "" : "s"}
+            Develop{" "}
+            {[photos > 0 && `${photos} photo${photos === 1 ? "" : "s"}`, videos > 0 && `${videos} video${videos === 1 ? "" : "s"}`].filter(Boolean).join(" and ")}
           </h2>
           <button className="ghost icon" onClick={onClose}>
             ✕
           </button>
         </div>
         <div className="form">
+          {videos > 0 && (
+            <>
+              <div className="form-head">
+                {videos} video{videos > 1 ? "s" : ""} · full resolution, frame rate and audio kept
+              </div>
+              <label>
+                <span>Video</span>
+                <Segmented
+                  value={vo.codec}
+                  onChange={(v) => setO({ ...o, video: { ...vo, codec: v } })}
+                  options={[
+                    { value: "h264", label: "H.264 MP4", title: "High-bitrate H.264, plays everywhere" },
+                    { value: "prores", label: "ProRes 422 HQ", title: "10-bit ProRes .mov, for further editing" },
+                  ]}
+                />
+              </label>
+              <label>
+                <span>Grain</span>
+                <Segmented
+                  value={vo.grain}
+                  onChange={(v) => setO({ ...o, video: { ...vo, grain: v } })}
+                  options={[
+                    { value: "fast", label: "Fast", title: "Statistically identical grain, fresh every frame (default)" },
+                    { value: "true", label: "True", title: "Grain-level simulation: slower" },
+                    { value: "off", label: "Off" },
+                  ]}
+                />
+              </label>
+              {photos > 0 && <div className="form-head">{photos} photo{photos > 1 ? "s" : ""}</div>}
+            </>
+          )}
+          {photos > 0 && (<>
           <label>
             <span>Format</span>
             <Segmented
@@ -300,6 +366,7 @@ export function ExportDialog({
               <option value={1600}>1600 px long edge</option>
             </select>
           </label>
+          </>)}
           <label>
             <span>Folder</span>
             <input

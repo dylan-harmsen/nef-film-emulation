@@ -9,6 +9,7 @@ import warnings
 from pathlib import Path
 
 from . import stock as stocks
+from . import video
 from .decode import decode
 from .export import save
 from .ops import device
@@ -18,7 +19,7 @@ from .process import ALL_FILTERS, SCANNERS, ScanParams
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="filmsim", description="Analog film emulation for RAW, JPG and PNG.")
+    p = argparse.ArgumentParser(prog="filmsim", description="Analog film emulation for RAW, JPG/PNG/TIFF and video.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stocks", help="list film stocks")
     app = sub.add_parser("app", help="start the desktop app (own window)")
@@ -43,7 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     g = d.add_argument_group("develop")
     g.add_argument("--push", type=float, default=0.0, help="push (+) / pull (-) in stops")
     g = d.add_argument_group("grain")
-    g.add_argument("--grain", default="true", choices=["true", "fast", "off"])
+    g.add_argument("--grain", default=None, choices=["true", "fast", "off"], help="default: true for photos, fast for video")
     g.add_argument("--seed", type=int, default=1)
     g = d.add_argument_group("scan")
     g.add_argument("--scanner", default="neutral", choices=list(SCANNERS), help="lab scanner look")
@@ -60,6 +61,7 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--quality", type=int, default=95)
     g.add_argument("--size", type=int, default=None, help="long edge in px (default: full resolution)")
     g.add_argument("--negative", action="store_true", help="also save the negative")
+    g.add_argument("--video-codec", default="h264", choices=["h264", "prores"], help="video: H.264 .mp4 or ProRes 422 HQ .mov")
     return p
 
 
@@ -92,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         halation=args.halation,
         bloom=args.bloom,
         push=args.push,
-        grain=args.grain,
+        grain=args.grain or "true",
         seed=args.seed,
         scan=ScanParams(
             scanner=args.scanner,
@@ -108,6 +110,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"device: {device()}")
     for src in args.inputs:
         t0 = time.perf_counter()
+        if video.is_video(src):
+            out = video.output_path(src, args.out, args.stock, args.video_codec)
+
+            def progress(i, n, src=src):
+                if i % 25 == 0 or i == n:
+                    print(f"\r  {src.name}: frame {i}/{n}", end="", flush=True)
+
+            video.render(src, settings, out, codec=args.video_codec, grain=args.grain or "fast", progress=progress)
+            print(f"\n{src.name} -> {out}  ({time.perf_counter() - t0:.1f}s)")
+            continue
         dec = decode(src, half_size=bool(args.size and args.size <= 3000))
         for note in dec.notes:
             print(f"  note: {note}")

@@ -52,6 +52,7 @@ export interface ImageEntry {
   name: string;
   path: string;
   raw: boolean;
+  video?: boolean;
   size: number;
   stock: string | null;
 }
@@ -66,6 +67,22 @@ export interface Listing {
 
 export type View = "positive" | "negative" | "digital";
 
+export interface VideoInfo {
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  frames: number;
+  audio_codec: string | null;
+  hdr: boolean;
+  default_time: number;
+}
+
+export interface VideoOptions {
+  codec: "h264" | "prores";
+  grain: "fast" | "true" | "off";
+}
+
 export interface PreviewMeta {
   timings: Record<string, number>;
   width: number;
@@ -73,6 +90,7 @@ export interface PreviewMeta {
   full_width: number;
   full_height: number;
   notes: string[];
+  time?: number;
 }
 
 export interface LoupeMeta {
@@ -91,6 +109,8 @@ export interface Job {
   file_type: string;
   quality: number;
   long_edge: number | null;
+  video_codec: string;
+  video_grain: string;
   state: "queued" | "running" | "done" | "error" | "cancelled";
   stage: string;
   progress: number;
@@ -103,6 +123,7 @@ export interface OutputOptions {
   type: "jpg" | "tiff" | "png";
   quality: number;
   long_edge: number | null;
+  video?: VideoOptions;
 }
 
 declare global {
@@ -132,6 +153,7 @@ export const api = {
   info: () => call<Info>("GET", "/api/info"),
   browse: (path?: string) => call<Listing>("GET", `/api/browse?${q(path ? { path } : {})}`),
   thumbUrl: (path: string) => `/api/thumb?${q({ path })}`,
+  videoInfo: (path: string) => call<VideoInfo>("GET", `/api/video_info?${q({ path })}`),
   outputUrl: (path: string) => `/api/output?${q({ path })}`,
   getSettings: (path: string) => call<{ settings: Settings; saved: boolean }>("GET", `/api/settings?${q({ path })}`),
   saveSettings: (path: string, settings: Settings) => call("PUT", "/api/settings", { path, settings }),
@@ -148,12 +170,13 @@ export const api = {
     settings: Settings,
     view: View,
     seq: number,
+    t?: number,
     longEdge = 1800,
   ): Promise<{ url: string; meta: PreviewMeta } | null> {
     const res = await fetch("/api/preview", {
       method: "POST",
       headers: { "X-Filmsim-Token": TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({ path, settings, view, seq, channel: `${SESSION}:${view}`, long_edge: longEdge }),
+      body: JSON.stringify({ path, settings, view, seq, t, channel: `${SESSION}:${view}`, long_edge: longEdge }),
     });
     if (res.status === 204) return null;
     if (!res.ok) throw new Error(`preview: ${res.status} ${await res.text()}`);
@@ -161,11 +184,11 @@ export const api = {
     return { url: URL.createObjectURL(await res.blob()), meta };
   },
 
-  async loupe(path: string, settings: Settings, cx: number, cy: number, size: number, zoom: number) {
+  async loupe(path: string, settings: Settings, cx: number, cy: number, size: number, zoom: number, t?: number) {
     const res = await fetch("/api/loupe", {
       method: "POST",
       headers: { "X-Filmsim-Token": TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({ path, settings, cx, cy, size, zoom }),
+      body: JSON.stringify({ path, settings, cx, cy, size, zoom, t }),
     });
     if (!res.ok) throw new Error(`loupe: ${res.status} ${await res.text()}`);
     const meta = JSON.parse(res.headers.get("X-Meta") ?? "{}") as LoupeMeta;
