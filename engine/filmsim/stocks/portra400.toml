@@ -1,0 +1,53 @@
+# Kodak Portra 400 — colour negative, daylight balanced.
+# Values are approximations digitised from Kodak publication E-4050 (spectral
+# sensitivity and characteristic curves, Status M). Lines marked `estimated` are not
+# published by Kodak and were chosen to match the stock's look; tune against real scans.
+name = "Kodak Portra 400"
+kind = "color_negative"
+box_speed = 400
+balance_kelvin = 5500
+notes = "Fine grain for its speed, wide overexposure latitude, soft warm skin tones."
+
+[spectral]
+# Lobes: [peak_nm, sigma_below_nm, sigma_above_nm, weight]
+red   = [[645, 24, 15, 1.0]]
+green = [[547, 24, 22, 1.0], [585, 12, 10, 0.2]]
+blue  = [[450, 22, 18, 1.0]]
+
+[curves]
+# Per layer [red, green, blue]; log10 exposure is relative to metered grey at box speed.
+dmin      = [0.22, 0.62, 0.86]
+gamma     = [0.58, 0.60, 0.63]
+toe       = [-1.15, -1.15, -1.10]
+toe_width = [0.28, 0.28, 0.26]
+range     = [2.4, 2.5, 2.6]
+shoulder  = [3.0, 3.0, 3.0]
+
+[develop]
+push_gamma_per_stop = 0.10   # estimated from E-4050 push guidance
+push_fog_per_stop = 0.03     # estimated
+push_speed_per_stop = 0.06   # log10 toe shift per stop; estimated
+interlayer = 0.12            # estimated: Portra is low-saturation
+
+[scan]
+# Rows: scanner R, G, B density; columns: cyan, magenta, yellow dye density.
+crosstalk = [[1.00, 0.06, 0.02],
+             [0.05, 1.00, 0.09],
+             [0.01, 0.08, 1.00]]
+
+[grain]
+rms = 11                      # estimated (Kodak publishes Print Grain Index only)
+fast_sigma_um = 5.0
+slow_sigma_um = 2.5
+fast_saturation_density = 0.35
+fast_amplitude_ratio = 3.0
+
+[halation]
+# Weak: Portra has an anti-halation layer.
+strength = [0.012, 0.003, 0.0]
+radius_mm = [0.10, 0.30]
+weights = [0.6, 0.4]
+
+[bloom]
+strength = 0.015
+radius_mm = 0.02

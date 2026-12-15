@@ -1,0 +1,38 @@
+# ADR-0003: Grain as counted dye clouds / silver grains, with a fast analytic twin
+
+Status: accepted (2026-12-15)
+
+## Context
+Simulating individual grains (as AaronFilm advertises) is the core of the project, but
+it must stay fast enough for final renders in seconds, and must have a cheaper variant
+for live preview and video.
+
+## Decision
+- **True grain (colour):** each layer's developed density is a sum of discrete dye
+  clouds. The number of clouds landing in a pixel is Poisson-distributed with mean
+  `density × pixel_area / cloud_strength`; a sum of independent Poisson cells is itself
+  Poisson, so drawing one count per pixel is exact for pixel-integrated density. The
+  count image is then blurred by the cloud's physical size (µm → px via the format).
+  Two populations per layer — large "fast" clouds that dominate at low density and
+  small "slow" clouds — give polydisperse grain.
+- Counts are drawn from a **counter-based hash of the absolute pixel position, layer,
+  population and frame seed**, so grain is deterministic: a loupe crop renders exactly
+  the same grain as the full frame.
+- **True grain (B&W, M1.5):** Boolean model of opaque silver discs (Newson et al. 2017),
+  density = −log₁₀(1 − covered fraction).
+- **Fast grain:** the Poisson draw is replaced by its Gaussian approximation (same mean
+  and variance), used for live preview and video.
+- Amplitude is calibrated analytically so RMS granularity at a 48 µm aperture and net
+  density 1.0 matches the stock's target value.
+- Pure PyTorch: runs on CUDA, and also on CPU (slowly) with no separate code path.
+
+Rejected: a CUDA kernel placing grains at continuous positions (CuPy/NVRTC). It works
+on this machine but adds a dependency and a second code path for almost no visible
+difference once grains are integrated over pixels.
+
+## Consequences
+- Grain is visibly clumpy/non-Gaussian where few clouds exist (low negative density =
+  scene shadows), and Gaussian-like elsewhere — as with real film.
+- Zooming beyond 100 % (grain microscope) renders on a finer sub-pixel grid; the pattern
+  there is statistically identical but not pixel-identical to the 100 % render.
+- Tests must check fast vs true agreement and the RMS calibration.

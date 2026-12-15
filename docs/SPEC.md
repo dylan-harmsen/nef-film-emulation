@@ -1,0 +1,199 @@
+# filmsim — Specification
+
+A local application that takes a RAW photo (primarily Nikon NEF), runs it through a
+simulation of the analog film process — **Expose → Develop → Scan** — for a chosen film
+stock, and exports the result. Inspired by AaronFilm's idea of simulating how light
+exposes film, how each grain develops, and how a scanner reads the negative.
+
+Terms used here are defined in [GLOSSARY.md](GLOSSARY.md). Major decisions are recorded
+in [adr/](adr/).
+
+## 1. Scope
+
+| Area | Decision |
+|---|---|
+| Users | Single user (the author), one Windows 11 machine with an RTX 3060 Ti (8 GB). No installer, licensing or multi-hardware support. |
+| Platform | Python engine + React UI in a browser on localhost; later wrapped in pywebview and packaged as `.exe` with PyInstaller (ADR-0001). |
+| Compute | CUDA via PyTorch. Everything also runs on CPU (slower), so the app never fails for lack of a GPU. |
+| Inputs | RAW via LibRaw/rawpy (NEF primary; DNG/CR3/ARW etc. come free). JPG/PNG supported with a "limited dynamic range" notice. Video (MP4/MOV) in M2. |
+| Outputs | JPEG (quality setting), 16-bit TIFF, PNG. sRGB by default; TIFF optionally Display P3 / Adobe RGB with embedded ICC. EXIF copied from source; film settings added to metadata. |
+| Stocks | M0: Kodak Portra 400, Cinestill 800T. M1.5: Kodak Gold 200, Ilford HP5 Plus. Stocks are data files; adding one is not a code change. |
+| Formats | 35mm (default), 120 6×4.5, 6×6, 6×7. Format sets physical frame size → grain and halation scale. |
+
+Reference camera: Nikon D3400 (6000×4000, APS-C). All 264 NEFs on the machine are from it.
+
+### Out of scope for v1 (parked)
+Lens emulation (vignetting, softness), light leaks, dust & scratches, film borders /
+edge print (first candidate after v1), RA-4 print stage.
+
+## 2. Engine modes
+
+- **Mode B — physically inspired (default, M0).** Per-layer 3×3 spectral response,
+  per-layer characteristic curves, halation in exposure space, stochastic grain,
+  dye negative, scanner inversion.
+- **Mode C — fully spectral (M3).** Same stages, carried per wavelength. Camera RGB →
+  XYZ (LibRaw matrix) → spectrum via Jakob & Hanika (2019) RGB-to-spectrum upsampling;
+  film layers integrate against their spectral sensitivity curves; dyes are spectral
+  densities; the scanner integrates against its channel sensitivities. The UI states
+  that C's realism is bounded by spectrum reconstruction from 3 channels.
+
+Both modes read the **same stock files** (ADR-0002). The stock's spectral data is the
+source of truth; mode B derives its matrices from it by fitting.
+
+## 3. Pipeline (mode B)
+
+All internal data is scene-linear floating point.
+
+### 3.1 Decode
+- RAW: rawpy, linear 16-bit, no auto-brightening, camera matrix → XYZ (D65).
+  **The camera's as-shot white balance is ignored** (ADR-0004): sensor data is
+  converted with the camera's daylight calibration, so the image represents the light
+  that reached the sensor. Orientation from the file is applied.
+- Normalisation: scale so that a camera-metered middle grey maps to scene-linear
+  0.18 (the camera's metering is trusted; see 3.2). Clipped highlights are flagged.
+- **Highlight extension:** clipped regions are boosted (default ×12, adjustable as "light source brightness") before
+  exposure, because real light sources are far brighter than the sensor clip and
+  halation/bloom depend on that headroom.
+- JPG/PNG: inverse sRGB transfer → linear → XYZ. White balance is baked in by the
+  camera; dynamic range is limited. The UI says so.
+- Preview decode uses half-size demosaic, cached per file.
+
+### 3.2 Expose
+Controls: **exposure offset** (stops relative to meter), **rated speed / EI**,
+**lens filter** (none, 85B, 85, 80A, 80B), **auto-meter** toggle, **highlight extension**.
+
+- Film exposure `H = scene_linear × 2^ev × filter_transmission` with metered grey
+  landing at log₁₀H = log₁₀(10 / EI). Shooting a stock above its box speed (e.g.
+  800T at EI 1600) under-exposes it by the difference — pair with push processing.
+- Auto-meter: centre-weighted average of log luminance re-anchored to grey, for NEFs
+  that were badly exposed in-camera.
+- Layer exposures: `E_layer = M_stock · XYZ` where `M_stock` (3×3) is the
+  least-squares fit of the stock's spectral sensitivities over a set of smooth
+  reflectance spectra lit by a reference daylight (ADR-0002). Layers are balanced for
+  the stock's illuminant (D55 for daylight stocks, 3200 K for 800T), so 800T in daylight
+  renders blue unless an 85-series filter is used or the scan corrects it.
+- **Halation** (exposure space, before the curve): light passing through the emulsion
+  reflects off the base back into the red-sensitive (bottom) layer most strongly.
+  `E_l += k_l · (PSF_halation ∗ E_src)`, where the PSF radius comes from base thickness
+  in mm (scaled by format) and `k_l` per layer comes from the stock (strong for
+  Cinestill — no remjet; weak for Portra/Gold — anti-halation layer; ~0 for HP5).
+  A user slider scales it, defaulting to the stock's value.
+- **Bloom**: a subtle, smaller PSF for scattering within the emulsion, all layers.
+
+### 3.3 Develop
+Controls: **push/pull** (−2…+3 stops), with the equivalent development time shown.
+
+- Each layer has a parametric characteristic curve fitted to the datasheet:
+  `D(logH)` with D-min (base + fog), toe, straight-line gamma, shoulder, D-max.
+- Push/pull modifies gamma, fog and toe position per the stock's push parameters
+  (taken from datasheet development-time curves where published).
+- Interlayer (DIR coupler) effects: a density-domain matrix that raises colour
+  saturation, from the stock file.
+- Output: mean density per layer (dye or silver).
+
+### 3.4 Grain
+Two renderers producing the same statistics (ADR-0003):
+
+- **True grain** (final render, grain loupe): grain-level Monte Carlo. Each pixel
+  draws the number of grains that land in it (Poisson, mean from local density) from a
+  hash of (absolute pixel position, layer, population, frame seed), so grain is
+  repeatable and a loupe crop matches the full render exactly.
+  - Colour stocks: **dye clouds** — each developed crystal is a soft Gaussian dye
+    blob; density is the sum of clouds (shot-noise field). Two populations (large
+    "fast" clouds dominating low densities, small "slow" clouds).
+  - B&W stocks: **silver grains** — opaque discs, Boolean model (Newson et al. 2017);
+    density = −log₁₀(1 − covered fraction).
+  - Pure PyTorch; runs on CUDA or CPU.
+- **Fast grain** (live preview, video): spatially correlated Gaussian noise whose
+  variance and correlation length are derived analytically from the same model.
+- Grain amplitude is calibrated so RMS granularity at a 48 µm aperture matches the
+  stock's target value. Grain size is in µm, so the format (35mm vs 120) changes
+  how grainy the picture looks.
+- Each frame stores a **grain seed**; "re-roll grain" changes it.
+
+### 3.5 Scan
+Controls: **scanner** (Neutral; later Frontier-ish, Noritsu-ish presets — taste, not
+physics), **inversion** (Auto / Fixed), **white balance** (temperature, tint),
+**contrast**, **black/white points**.
+
+- Scanner channel densities = dye crosstalk matrix · layer densities + base (orange
+  mask for colour negative).
+- Inversion: per-channel `positive = 0.18 · 10^((D_ref − D)/γ_c)`, then levels.
+  - Fixed: `D_ref`/`γ_c` from the stock's nominal grey.
+  - Auto (lab-style): find base colour and per-channel black/white points from image
+    percentiles, which also neutralises casts as a lab scanner does.
+- Then white balance, tone curve, output colour space encoding.
+- B&W stocks scan to greyscale.
+
+### 3.6 Output
+Encode to the target colour space, 8-bit (JPEG/PNG) or 16-bit (TIFF/PNG). Metadata:
+source EXIF + `filmsim` stock, EI, push, scanner and grain seed.
+
+## 4. Film stock data
+
+One TOML file per stock in `engine/filmsim/stocks/`. Contains:
+identity (name, maker, type colour-negative/BW, box speed, balance illuminant),
+per-layer spectral sensitivity (Gaussian-mixture fit to datasheet curves),
+per-layer characteristic curve parameters, push/pull parameters, dye crosstalk and
+base densities, interlayer matrix, grain (cloud/grain size µm, size spread, target RMS
+granularity), halation and bloom parameters, base thickness.
+
+Initial values are **approximations digitised from published datasheets**
+(Kodak E-4050 Portra 400, E-7022 Gold 200, Vision3 5219 for Cinestill 800T minus remjet,
+Ilford HP5 Plus). Where datasheets don't publish a value (e.g. RMS granularity for
+Portra), the value is estimated and marked `# estimated` in the file. Tuning against
+real scans happens later, if scans become available.
+
+## 5. Application
+
+### 5.1 Workflow
+- Single file or batch, the user's choice. Batch = several files sharing a stock and
+  development; exposure and scan can be tweaked per frame.
+- Settings are **non-destructive**, stored in a sidecar `<file>.film.json` next to the
+  source. Sources are never modified.
+- Copy/paste settings between frames.
+
+### 5.2 GUI (M1)
+Editor-style layout with darkroom touches:
+file strip / light table grid; large preview with zoom & pan; Expose / Develop / Scan
+panels; histogram; before/after split slider; negative/positive toggle; grain loupe
+(100 % crop with true grain, rendered on demand); development animation while a full
+render runs; render queue with progress; dark theme; keyboard shortcuts (space =
+before/after, arrows = prev/next frame).
+
+### 5.3 Preview vs render
+- Live preview ~2–3 MP with fast grain, target < 200 ms per slider change on GPU.
+- "Develop" renders full resolution with true grain.
+
+### 5.4 Video (M2)
+Same engine per frame. Output keeps source resolution, frame rate and audio (audio
+copied untouched). Fresh grain every frame. One set of settings per clip (no
+keyframes). Export H.264 MP4 (high bitrate) or ProRes 422 MOV. Preview a single frame;
+full render as a background, cancellable job with progress. Fast grain by default.
+
+## 6. Tech stack
+
+Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; FastAPI server; React + TypeScript + Vite UI; pywebview + PyInstaller for the
+`.exe`; ffmpeg for video.
+
+## 7. Verification
+
+- **Datasheet checks:** a metered grey patch lands on the stock's density curve;
+  push changes contrast as the datasheet describes.
+- **Grain statistics:** measured RMS granularity matches the stock target; fast and
+  true grain agree statistically.
+- **Golden-image regression tests** on the sample NEFs (`samples/`, git-ignored) so
+  changes can't silently alter the look.
+- **Review rounds** with the user for subjective looks.
+
+## 8. Milestones
+
+| | Contents |
+|---|---|
+| **M0** | Engine core, CLI only: NEF in, mode B, Portra 400 + Cinestill 800T with halation, fast + true grain, TIFF/JPEG out. |
+| **M1** | GUI: FastAPI + React, live preview, Expose/Develop/Scan panels, grain loupe, sidecars, single/batch, light table, development animation. |
+| **M1.5** | Gold 200, HP5 (silver grain path), JPG/PNG input, scanner presets. |
+| **M1.6** | `.exe` packaging (pywebview + PyInstaller). |
+| **M2** | Video. |
+| **M3** | Spectral mode C. |
+| Later | Film borders, then other parked items. |

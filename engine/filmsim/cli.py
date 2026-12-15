@@ -1,0 +1,107 @@
+"""Command line: `filmsim develop <files> --stock cinestill800t ...` (milestone M0)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+import warnings
+from pathlib import Path
+
+from . import stock as stocks
+from .decode import decode
+from .export import save
+from .ops import device
+from .pipeline import FORMATS_LONG_EDGE_MM, Settings
+from .pipeline import run as run_pipeline
+from .process import LENS_FILTERS, ScanParams
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="filmsim", description="Analog film emulation for RAW, JPG and PNG.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("stocks", help="list film stocks")
+
+    d = sub.add_parser("develop", help="develop one or more files")
+    d.add_argument("inputs", nargs="+", type=Path)
+    d.add_argument("--stock", default="portra400", choices=stocks.available())
+    d.add_argument("--format", dest="film_format", default="35mm", choices=list(FORMATS_LONG_EDGE_MM))
+    g = d.add_argument_group("expose")
+    g.add_argument("--ev", type=float, default=0.0, help="exposure offset in stops")
+    g.add_argument("--ei", type=float, default=None, help="rated speed (default: box speed)")
+    g.add_argument("--filter", dest="lens_filter", default="none", choices=list(LENS_FILTERS))
+    g.add_argument("--auto-meter", action="store_true")
+    g.add_argument("--highlight-boost", type=float, default=12.0, help="how much brighter than the sensor clip light sources are assumed to be")
+    g.add_argument("--halation", type=float, default=1.0, help="halation strength multiplier")
+    g.add_argument("--bloom", type=float, default=1.0)
+    g = d.add_argument_group("develop")
+    g.add_argument("--push", type=float, default=0.0, help="push (+) / pull (-) in stops")
+    g = d.add_argument_group("grain")
+    g.add_argument("--grain", default="true", choices=["true", "fast", "off"])
+    g.add_argument("--seed", type=int, default=1)
+    g = d.add_argument_group("scan")
+    g.add_argument("--inversion", default="fixed", choices=["fixed", "auto"])
+    g.add_argument("--scan-ev", type=float, default=0.0)
+    g.add_argument("--wb", type=float, default=6504.0, help="light colour (K) to neutralise in the scan")
+    g.add_argument("--tint", type=float, default=0.0)
+    g.add_argument("--contrast", type=float, default=1.0)
+    g.add_argument("--saturation", type=float, default=1.0)
+    g = d.add_argument_group("output")
+    g.add_argument("--out", type=Path, default=Path("out"))
+    g.add_argument("--type", default="jpg", choices=["jpg", "tiff", "png"])
+    g.add_argument("--quality", type=int, default=95)
+    g.add_argument("--size", type=int, default=None, help="long edge in px (default: full resolution)")
+    g.add_argument("--negative", action="store_true", help="also save the negative")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    warnings.filterwarnings("ignore", category=UserWarning)
+    args = _parser().parse_args(argv)
+    if args.cmd == "stocks":
+        for sid in stocks.available():
+            st = stocks.load(sid)
+            print(f"{sid:16} {st.name} (ISO {st.box_speed:g}, {st.balance_kelvin:g} K) - {st.notes}")
+        return 0
+
+    settings = Settings(
+        stock=args.stock,
+        film_format=args.film_format,
+        exposure_ev=args.ev,
+        ei=args.ei,
+        lens_filter=args.lens_filter,
+        auto_meter=args.auto_meter,
+        highlight_boost=args.highlight_boost,
+        halation=args.halation,
+        bloom=args.bloom,
+        push=args.push,
+        grain=args.grain,
+        seed=args.seed,
+        scan=ScanParams(
+            inversion=args.inversion,
+            exposure_ev=args.scan_ev,
+            wb_kelvin=args.wb,
+            tint=args.tint,
+            contrast=args.contrast,
+            saturation=args.saturation,
+        ),
+    )
+    print(f"device: {device()}")
+    for src in args.inputs:
+        t0 = time.perf_counter()
+        dec = decode(src, half_size=bool(args.size and args.size <= 3000))
+        for note in dec.notes:
+            print(f"  note: {note}")
+        t_dec = time.perf_counter() - t0
+        res = run_pipeline(dec, settings, long_edge=args.size, want_negative=args.negative)
+        stem = f"{src.stem}_{args.stock}"
+        out = save(res.positive, args.out / f"{stem}.{args.type}", src, settings.to_dict(), args.quality)
+        if res.negative is not None:
+            save(res.negative, args.out / f"{stem}_negative.{args.type}", src, settings.to_dict(), args.quality)
+        timings = " ".join(f"{k}={v:.2f}s" for k, v in res.timings.items())
+        print(f"{src.name} -> {out}  (decode={t_dec:.2f}s {timings})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,123 @@
+"""Film stock definitions, loaded from TOML files in ./stocks (SPEC §4, ADR-0002).
+
+Layer order everywhere is [red-sensitive, green-sensitive, blue-sensitive], so layer i
+forms the dye scanned by output channel i (cyan, magenta, yellow).
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from . import spectral
+
+STOCK_DIR = Path(__file__).parent / "stocks"
+
+
+@dataclass(frozen=True)
+class Curve:
+    dmin: float
+    gamma: float
+    toe: float  # log10 exposure of the toe knee, relative to metered grey at box speed
+    toe_width: float
+    range: float  # maximum density above base
+    shoulder: float  # shoulder sharpness
+
+
+@dataclass(frozen=True)
+class Grain:
+    rms: float  # target RMS granularity ×1000 at net density 1.0, 48 µm aperture
+    fast_sigma_um: float
+    slow_sigma_um: float
+    fast_saturation_density: float
+    fast_amplitude_ratio: float
+
+
+@dataclass(frozen=True)
+class Stock:
+    id: str
+    name: str
+    kind: str  # "color_negative" | "bw_negative"
+    box_speed: float
+    balance_kelvin: float
+    sensitivity: np.ndarray  # (L, N) spectral sensitivity per layer
+    curves: tuple[Curve, ...]
+    push_gamma_per_stop: float
+    push_fog_per_stop: float
+    push_speed_per_stop: float
+    interlayer: float
+    crosstalk: np.ndarray  # (L, L) scanner channel density from layer density
+    grain: Grain
+    halation_strength: np.ndarray  # (L,)
+    halation_radius_mm: tuple[float, ...]
+    halation_weights: tuple[float, ...]
+    bloom_strength: float
+    bloom_radius_mm: float
+    notes: str
+
+    @property
+    def layers(self) -> int:
+        return len(self.curves)
+
+    @property
+    def xyz_to_layers(self) -> np.ndarray:
+        return _matrix(self.id)
+
+    def filter_gains(self, mired_shift: float) -> np.ndarray:
+        return spectral.filter_layer_gains(self.sensitivity, self.balance_kelvin, mired_shift)
+
+
+def _parse(data: dict, stock_id: str) -> Stock:
+    sp = data["spectral"]
+    layer_names = ["red", "green", "blue"] if data["kind"] == "color_negative" else ["pan"]
+    sens = np.stack([spectral.sensitivity(sp[n]) for n in layer_names])
+    c = data["curves"]
+    curves = tuple(
+        Curve(c["dmin"][i], c["gamma"][i], c["toe"][i], c["toe_width"][i], c["range"][i], c["shoulder"][i])
+        for i in range(len(layer_names))
+    )
+    d, s, g, h, b = data["develop"], data["scan"], data["grain"], data["halation"], data["bloom"]
+    return Stock(
+        id=stock_id,
+        name=data["name"],
+        kind=data["kind"],
+        box_speed=float(data["box_speed"]),
+        balance_kelvin=float(data["balance_kelvin"]),
+        sensitivity=sens,
+        curves=curves,
+        push_gamma_per_stop=d["push_gamma_per_stop"],
+        push_fog_per_stop=d["push_fog_per_stop"],
+        push_speed_per_stop=d["push_speed_per_stop"],
+        interlayer=d["interlayer"],
+        crosstalk=np.array(s["crosstalk"], dtype=np.float64),
+        grain=Grain(**g),
+        halation_strength=np.array(h["strength"], dtype=np.float64),
+        halation_radius_mm=tuple(h["radius_mm"]),
+        halation_weights=tuple(h["weights"]),
+        bloom_strength=b["strength"],
+        bloom_radius_mm=b["radius_mm"],
+        notes=data.get("notes", ""),
+    )
+
+
+@lru_cache(maxsize=None)
+def load(stock_id: str) -> Stock:
+    path = STOCK_DIR / f"{stock_id}.toml"
+    if not path.exists():
+        raise KeyError(f"Unknown stock '{stock_id}'. Available: {', '.join(available())}")
+    with path.open("rb") as f:
+        return _parse(tomllib.load(f), stock_id)
+
+
+@lru_cache(maxsize=None)
+def _matrix(stock_id: str) -> np.ndarray:
+    st = load(stock_id)
+    return spectral.fit_layer_matrix(st.sensitivity, st.balance_kelvin)
+
+
+def available() -> list[str]:
+    return sorted(p.stem for p in STOCK_DIR.glob("*.toml"))

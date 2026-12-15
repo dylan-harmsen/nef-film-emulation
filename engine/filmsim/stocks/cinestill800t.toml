@@ -1,0 +1,50 @@
+# Cinestill 800T — Kodak Vision3 500T (5219) with the remjet removed, C-41 processed,
+# tungsten balanced. Spectral data approximated from Kodak's 5219 datasheet; curve
+# contrast raised to reflect C-41 instead of ECN-2. Lines marked `estimated` are not
+# published.
+name = "Cinestill 800T"
+kind = "color_negative"
+box_speed = 800
+balance_kelvin = 3200
+notes = "Tungsten balanced; no remjet, so strong red halation around bright lights."
+
+[spectral]
+red   = [[650, 22, 13, 1.0]]
+green = [[545, 22, 20, 1.0]]
+blue  = [[445, 20, 20, 1.0]]
+
+[curves]
+dmin      = [0.20, 0.55, 0.78]
+gamma     = [0.64, 0.66, 0.69]
+toe       = [-1.0, -1.0, -0.95]
+toe_width = [0.26, 0.26, 0.25]
+range     = [2.2, 2.3, 2.4]
+shoulder  = [2.6, 2.6, 2.6]
+
+[develop]
+push_gamma_per_stop = 0.12   # estimated
+push_fog_per_stop = 0.04     # estimated
+push_speed_per_stop = 0.07   # estimated
+interlayer = 0.18            # estimated
+
+[scan]
+crosstalk = [[1.00, 0.07, 0.02],
+             [0.06, 1.00, 0.10],
+             [0.02, 0.09, 1.00]]
+
+[grain]
+rms = 14                      # estimated (5219 is RMS 7 in ECN-2; C-41 and 800 rating coarsen it)
+fast_sigma_um = 6.0
+slow_sigma_um = 3.0
+fast_saturation_density = 0.4
+fast_amplitude_ratio = 3.5
+
+[halation]
+# Strong: no remjet / anti-halation backing. Mostly re-exposes the red (bottom) layer.
+strength = [0.10, 0.022, 0.002]
+radius_mm = [0.12, 0.40]
+weights = [0.55, 0.45]
+
+[bloom]
+strength = 0.02
+radius_mm = 0.025
