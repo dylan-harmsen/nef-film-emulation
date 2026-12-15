@@ -7,7 +7,7 @@ silver grains (B&W) are simulated as grain; Cinestill gets its red halation from
 missing remjet layer.
 
 - Spec: [docs/SPEC.md](docs/SPEC.md) · Glossary: [docs/GLOSSARY.md](docs/GLOSSARY.md) · Decisions: [docs/adr/](docs/adr/)
-- Status: **M1.5 — four stocks, scanner presets, JPG/PNG/TIFF input.** Next: a `.exe` (M1.6), then video (M2).
+- Status: **M1.6 — desktop app (`filmsim.exe`).** Next: video (M2), then the spectral engine (M3).
 
 ## Setup
 
@@ -21,7 +21,8 @@ cd ui && npm install && npm run build && cd ..   # GUI only; needs Node 20+
 ## GUI
 
 ```sh
-uv run filmsim gui            # opens http://127.0.0.1:8765 in your browser
+uv run filmsim app            # desktop window
+uv run filmsim gui            # or: in your browser at http://127.0.0.1:8765
 ```
 
 Open a folder of NEFs (or JPG/PNG/TIFF), pick a stock and work through **Expose → Develop →
@@ -45,6 +46,20 @@ true per-grain simulation in the background (queue at the top right); output goe
 The server only listens on 127.0.0.1 and requires a per-launch token, so other
 machines and web pages can't reach it. For UI development run `npm run dev` in `ui/`
 alongside `FILMSIM_TOKEN=dev uv run filmsim gui --no-browser`.
+
+## Desktop app (.exe)
+
+```sh
+uv run --group package python packaging/build.py
+```
+
+Builds the UI, freezes everything with PyInstaller and runs the result's self-test.
+The app lands in `dist/filmsim/` (several GB, mostly PyTorch's CUDA libraries); start
+`dist/filmsim/filmsim.exe`, or pin it to the taskbar / Start. Copy the whole folder, not
+just the `.exe`. It needs the Microsoft Edge WebView2 runtime (part of Windows 11) and,
+for speed, an NVIDIA GPU; without one it runs on the CPU. Logs go to
+`%LOCALAPPDATA%\filmsim\filmsim.log`. `filmsim.exe --self-test report.json` checks
+the engine, GPU and server without opening a window.
 
 ## Command line
 

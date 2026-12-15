@@ -224,7 +224,7 @@ Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; F
 | **M0** | Engine core, CLI only: NEF in, mode B, Portra 400 + Cinestill 800T with halation, fast + true grain, TIFF/JPEG out. |
 | **M1** | GUI: FastAPI + React, live preview, Expose/Develop/Scan panels, grain loupe, sidecars, single/batch, light table, development animation. |
 | **M1.5** | Gold 200, HP5 (silver grain path), JPG/PNG input, scanner presets. |
-| **M1.6** | `.exe` packaging (pywebview + PyInstaller). |
+| **M1.6** | `.exe` packaging (pywebview + PyInstaller): one-folder build (CUDA libraries are too large for a one-file exe), native window on WebView2 with browser fallback, fixed local port so window state persists, close guard while renders run, log file in `%LOCALAPPDATA%\filmsim`, `--self-test` for build verification. |
 | **M2** | Video. |
 | **M3** | Spectral mode C. |
 | Later | Film borders, then other parked items. |

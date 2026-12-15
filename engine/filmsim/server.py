@@ -17,13 +17,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import library
+from . import library, paths
 from . import stock as stocks
 from .darkroom import PREVIEW_LONG_EDGE, Darkroom
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings
 from .process import BW_FILTERS, LENS_FILTERS, SCANNERS
 
-UI_DIST = Path(__file__).resolve().parents[2] / "ui" / "dist"
+UI_DIST = paths.ui_dist()
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 
 TOKEN = os.environ.get("FILMSIM_TOKEN") or secrets.token_urlsafe(24)
