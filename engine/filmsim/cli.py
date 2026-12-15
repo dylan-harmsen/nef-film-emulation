@@ -32,6 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     d.add_argument("inputs", nargs="+", type=Path)
     d.add_argument("--stock", default="portra400", choices=stocks.available())
     d.add_argument("--format", dest="film_format", default="35mm", choices=list(FORMATS_LONG_EDGE_MM))
+    d.add_argument("--engine", default="physical", choices=["physical", "spectral"],
+                   help="physical (mode B, fitted matrices) or spectral (mode C, per-pixel spectra)")
     g = d.add_argument_group("expose")
     g.add_argument("--ev", type=float, default=0.0, help="exposure offset in stops")
     g.add_argument("--ei", type=float, default=None, help="rated speed (default: box speed)")
@@ -86,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(
         stock=args.stock,
         film_format=args.film_format,
+        engine=args.engine,
         exposure_ev=args.ev,
         ei=args.ei,
         lens_filter=args.lens_filter,

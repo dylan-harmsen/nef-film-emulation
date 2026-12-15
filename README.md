@@ -7,7 +7,7 @@ silver grains (B&W) are simulated as grain; Cinestill gets its red halation from
 missing remjet layer.
 
 - Spec: [docs/SPEC.md](docs/SPEC.md) · Glossary: [docs/GLOSSARY.md](docs/GLOSSARY.md) · Decisions: [docs/adr/](docs/adr/)
-- Status: **M2 — video.** Next: the spectral engine (M3).
+- Status: **M3 — spectral engine.** v1 complete. Next candidate: film borders.
 
 ## Setup
 
@@ -30,6 +30,15 @@ Grain → Scan** on the right. Each frame's settings are saved next to it as
 `<file>.film.json`, so you can close and come back. Export renders at full resolution with
 true per-grain simulation in the background (queue at the top right); output goes to a
 `developed/` folder beside the originals unless you choose another.
+
+**Engine** (under Film): *Physical* (mode B) maps colours to film layers with matrices
+fitted to each stock's spectral sensitivities. *Spectral* (mode C) turns every pixel
+into a light spectrum under the scene's light, passes it through the lens filter and
+the film's layers, and scans spectral dyes through the scanner's colour bands. The two
+agree on everyday colours; they differ on saturated and narrow-band light (stage LEDs,
+neon), where mode C follows the film's real spectral response. Mode C can only
+reconstruct spectra from the camera's three channels, so it picks the smoothest
+spectrum that matches each colour.
 
 | Key | Action |
 |---|---|
@@ -81,12 +90,14 @@ uv run filmsim stocks
 uv run filmsim develop photo.NEF --stock cinestill800t --inversion auto
 uv run filmsim develop *.NEF --stock portra400 --ev +1 --out out/roll1 --type tiff
 uv run filmsim develop photo.NEF --stock hp5 --filter red --push 2 --ei 1600 --scanner noritsu
+uv run filmsim develop stage.NEF --stock cinestill800t --engine spectral
 ```
 
 Useful options (`uv run filmsim develop -h` for all):
 
 | Stage | Option | Meaning |
 |---|---|---|
+| Film | `--engine physical\|spectral` | Mode B (fitted matrices, default) or mode C (per-pixel spectra) |
 | Expose | `--ev`, `--ei` | Exposure offset in stops; rated speed (default: box speed) |
 | | `--filter 85B` | Lens filter: colour film 85B/80A etc. (85B warms daylight for tungsten film); B&W film `yellow`/`orange`/`red`/`green` |
 | | `--auto-meter` | Re-meter frames that were badly exposed in camera |

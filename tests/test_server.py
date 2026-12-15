@@ -64,3 +64,14 @@ def test_preview_loupe_and_thumb(client, frame):
     r = client.post("/api/loupe", json={"path": str(frame), "settings": settings, "cx": 0.5, "cy": 0.5, "size": 256, "zoom": 2})
     assert r.status_code == 200
     assert client.get("/api/thumb", params={"path": str(frame)}).status_code == 200
+
+
+def test_spectral_engine_preview_and_bad_engine(client, frame):
+    info = client.get("/api/info").json()
+    assert info["engines"] == ["physical", "spectral"] and info["defaults"]["engine"] == "physical"
+    settings = {**info["defaults"], "engine": "spectral"}
+    r = client.post("/api/preview", json={"path": str(frame), "settings": settings, "long_edge": 400})
+    assert r.status_code == 200
+    settings["engine"] = "quantum"
+    r = client.post("/api/preview", json={"path": str(frame), "settings": settings, "long_edge": 400})
+    assert r.status_code == 400

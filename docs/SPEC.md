@@ -31,11 +31,36 @@ edge print (first candidate after v1), RA-4 print stage.
 - **Mode B — physically inspired (default, M0).** Per-layer 3×3 spectral response,
   per-layer characteristic curves, halation in exposure space, stochastic grain,
   dye negative, scanner inversion.
-- **Mode C — fully spectral (M3).** Same stages, carried per wavelength. Camera RGB →
-  XYZ (LibRaw matrix) → spectrum via Jakob & Hanika (2019) RGB-to-spectrum upsampling;
-  film layers integrate against their spectral sensitivity curves; dyes are spectral
-  densities; the scanner integrates against its channel sensitivities. The UI states
-  that C's realism is bounded by spectrum reconstruction from 3 channels.
+- **Mode C — fully spectral (M3).** Same stages; exposure and scan are carried per
+  wavelength. Camera RGB → XYZ (LibRaw matrix) → linear Rec.2020 relative to the scene
+  white → a smooth reflectance spectrum via Jakob & Hanika (2019) sigmoid-polynomial
+  upsampling, lit by a blackbody at the scene white's correlated colour temperature
+  (McCamy), passed through the lens filter's spectral transmission and integrated
+  against each layer's sensitivity. On the scan side, layer densities scale spectral
+  dye densities plus the base/orange mask; the scanner integrates the transmitted
+  light over narrow red/green/blue bands. The light table shows that spectrum under
+  D65. The UI states that C's realism is bounded by spectrum reconstruction from 3
+  channels (narrow-band light — LEDs, neon — is approximated by the smoothest
+  spectrum with the same colour).
+
+  *Implementation.* Both spectral steps are fixed functions of three numbers, so they
+  are precomputed as lookup tables and applied per pixel on the GPU:
+  - Upsampling: three 48×48 coefficient tables per scene temperature (indexed by the
+    brightest channel and the other two relative to it), fitted by Levenberg–Marquardt
+    in CIELAB (~0.5 s, cached; 50 K steps). Exposure tables (layer exposure per unit
+    brightness) are derived per stock, filter and temperature and sampled bilinearly.
+  - Scan: a 41³ table over layer densities −0.5…4.5 holds the scanner's channel
+    densities and the light-table colour.
+  - Dye spectra are built from the stock's crosstalk matrix: each dye is a main
+    absorption lobe plus side absorptions sized so the scanner reads the datasheet
+    crosstalk; the base/mask reads the datasheet minimum densities. A finite band
+    reads a dense dye lower than its peak, so each channel is recalibrated along the
+    neutral axis to read exactly the datasheet density; off-neutral colours keep the
+    spectral interactions.
+  - Halation, bloom, development, grain and scanner tone are shared with mode B.
+    B&W film uses the spectral exposure (panchromatic sensitivity, contrast filters
+    as spectra) and mode B's scan (one silver channel).
+  - Cost: a few milliseconds per preview; ~0.25 s extra at 24 MP.
 
 Both modes read the **same stock files** (ADR-0002). The stock's spectral data is the
 source of truth; mode B derives its matrices from it by fitting.
@@ -240,5 +265,5 @@ Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; F
 | **M1.5** | Gold 200, HP5 (silver grain path), JPG/PNG input, scanner presets. |
 | **M1.6** | `.exe` packaging (pywebview + PyInstaller): one-folder build (CUDA libraries are too large for a one-file exe), native window on WebView2 with browser fallback, fixed local port so window state persists, close guard while renders run, log file in `%LOCALAPPDATA%\filmsim`, `--self-test` for build verification. |
 | **M2** | Video: MP4/MOV in, H.264 MP4 or ProRes MOV out, audio kept, clip-level metering, timeline scrubber in the GUI. |
-| **M3** | Spectral mode C. |
+| **M3** | Spectral mode C: Jakob–Hanika upsampling under the scene's blackbody, spectral lens filters, spectral dyes and scanner bands, all as GPU lookup tables; engine switch in the GUI (saved in sidecars) and `--engine` on the CLI. |
 | Later | Film borders, then other parked items. |

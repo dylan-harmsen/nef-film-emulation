@@ -81,10 +81,18 @@ with a 48 µm aperture at a given density, × 1000.
 **Scanner preset** — The rendering taste of a lab scanner: Neutral, Frontier-ish (Fuji:
 punchy, cool greens) or Noritsu-ish (neutral-warm, softer). A look, not physics.
 
+**Scene light** — In mode C, the illuminant a frame was lit by: a blackbody at the
+correlated colour temperature of the camera's as-shot white. Reflectance spectra are
+reconstructed relative to it.
+
 **Silver grain** — In B&W film the image is metallic silver: opaque grains, simulated as
 randomly placed discs (the Boolean model). Sharper and crisper than colour's dye clouds.
 
 **Sidecar** — `<file>.film.json` next to a source file, holding its settings.
+
+**Spectral upsampling** — Turning a three-number colour into a plausible spectrum. Mode C
+uses Jakob & Hanika (2019): the smoothest sigmoid-of-a-quadratic reflectance that gives
+the colour. Narrow-band light (LEDs, neon) is approximated by it.
 
 **Stock** — A specific film emulsion (Portra 400, Cinestill 800T, Gold 200, HP5 Plus),
 defined by a data file.

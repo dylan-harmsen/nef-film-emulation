@@ -1,7 +1,8 @@
-"""Settings and the full Expose → Develop → Grain → Scan pipeline (mode B)."""
+"""Settings and the full Expose → Develop → Grain → Scan pipeline (modes B and C)."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from dataclasses import asdict, dataclass, field, fields
@@ -11,6 +12,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from . import spectral_engine
 from . import stock as stocks
 from .decode import Decoded
 from .grain import apply_grain
@@ -39,6 +41,7 @@ CROP_MARGIN_MM = 1.4  # context around a crop: halation + highlight fill reach
 class Settings:
     stock: str = "portra400"
     film_format: str = "35mm"
+    engine: Literal["physical", "spectral"] = "physical"  # mode B | mode C
     # Expose
     exposure_ev: float = 0.0
     ei: float | None = None  # None = box speed
@@ -91,6 +94,13 @@ def _pixel_um(s: Settings, long_edge_px: int) -> float:
     return FORMATS_LONG_EDGE_MM[s.film_format] * 1000.0 / long_edge_px
 
 
+def load_stock(s: Settings) -> stocks.Stock:
+    """The stock, set up for the chosen engine."""
+    if s.engine not in ("physical", "spectral"):
+        raise ValueError(f"Unknown engine '{s.engine}'")
+    return dataclasses.replace(stocks.load(s.stock), engine=s.engine)
+
+
 def _expose(xyz, clipped, st, s: Settings, dec: Decoded, pixel_um: float, meter_gain: float):
     return expose(
         xyz,
@@ -106,6 +116,7 @@ def _expose(xyz, clipped, st, s: Settings, dec: Decoded, pixel_um: float, meter_
         highlight_boost=s.highlight_boost,
         halation=s.halation,
         bloom=s.bloom,
+        kelvin=spectral_engine.cct(np.asarray(dec.scene_white_xyz)),
     )
 
 
@@ -130,7 +141,7 @@ def measure(
     """Measure metering and scanner statistics on a small, grain-free proxy
     (`proxy` = a cached `upload(dec, STATS_LONG_EDGE)`)."""
     dev = dev or device()
-    st = stocks.load(s.stock)
+    st = load_stock(s)
     with torch.no_grad():
         xyz, clipped = proxy or upload(dec, STATS_LONG_EDGE, dev)
         meter = auto_meter_gain(xyz[1]) if s.auto_meter else 1.0
@@ -166,7 +177,7 @@ def run(
     on the compute device as (H, W, 3) tensors (video encodes straight from the GPU).
     """
     dev = dev or device()
-    st = stocks.load(s.stock)
+    st = load_stock(s)
     stats = stats or measure(dec, s, dev)
     grain_mode = grain_mode or s.grain
     t: dict[str, float] = {}
@@ -252,6 +263,7 @@ def neutral_gains(st: stocks.Stock, s: Settings, white_xyz: np.ndarray, dev: tor
         highlight_boost=1.0,
         halation=0.0,
         bloom=0.0,
+        kelvin=spectral_engine.cct(np.asarray(white_xyz)),
     )
     pos = invert(develop(e, st, s.push), st, s.push, 10.0, s.scan.black_point, 0.0)[:, 0, 0].cpu().numpy()
     if pos.shape[0] == 1:

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from . import library, paths, video
 from . import stock as stocks
 from .darkroom import PREVIEW_LONG_EDGE, Darkroom
-from .pipeline import FORMATS_LONG_EDGE_MM, Settings
+from .pipeline import FORMATS_LONG_EDGE_MM, Settings, load_stock
 from .process import BW_FILTERS, LENS_FILTERS, SCANNERS
 
 UI_DIST = paths.ui_dist()
@@ -61,7 +61,7 @@ def _image_path(path: str) -> Path:
 def _settings(d: dict | None) -> Settings:
     try:
         s = Settings.from_dict(d or {})
-        stocks.load(s.stock)
+        load_stock(s)
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(400, f"bad settings: {exc}") from exc
     return s
@@ -91,6 +91,7 @@ def info():
         "formats": list(FORMATS_LONG_EDGE_MM),
         "filters": {"color_negative": list(LENS_FILTERS), "bw_negative": ["none", *BW_FILTERS]},
         "scanners": list(SCANNERS),
+        "engines": ["physical", "spectral"],
         "defaults": Settings().to_dict(),
     }
 

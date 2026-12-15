@@ -113,14 +113,21 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           <span className="row-label">Engine</span>
           <Segmented
             small
-            value="B"
-            onChange={() => {}}
+            value={s.engine ?? "physical"}
+            onChange={(v) => set("engine", v as Settings["engine"])}
             options={[
-              { value: "B", label: "Physical", title: "Mode B: per-layer spectral response, curves, grain, halation" },
-              { value: "C", label: "Spectral", title: "Mode C: full spectral simulation — milestone M3", disabled: true },
+              { value: "physical", label: "Physical", title: "Mode B: fitted layer matrices, curves, grain, halation" },
+              { value: "spectral", label: "Spectral", title: "Mode C: per-pixel spectra through the film's sensitivities and dyes" },
             ]}
           />
         </div>
+        {s.engine === "spectral" && (
+          <p className="note">
+            Spectral traces each colour as a light spectrum through the film's layers and dyes. The camera records only
+            three channels, so spectra are reconstructed (the smoothest that fits): narrow-band light such as LEDs and
+            neon is approximated.
+          </p>
+        )}
       </Section>
 
       <Section title="Expose" aside={stops(s.exposure_ev) + " EV"}>

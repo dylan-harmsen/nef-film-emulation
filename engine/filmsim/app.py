@@ -142,6 +142,10 @@ def self_test(report_path: str, sample: str | None = None) -> int:
             t = time.perf_counter()
             img = run(dec, Settings(stock=sid, grain="true")).positive
             report["stocks"][sid] = {"mean": round(float(img.mean()), 4), "ms": round((time.perf_counter() - t) * 1000)}
+            t = time.perf_counter()
+            img = run(dec, Settings(stock=sid, grain="fast", engine="spectral")).positive
+            report["stocks"][sid]["spectral_mean"] = round(float(img.mean()), 4)
+            report["stocks"][sid]["spectral_ms"] = round((time.perf_counter() - t) * 1000)
         # Video: the bundled ffmpeg can decode, and encode H.264 with audio.
         import subprocess
         import tempfile

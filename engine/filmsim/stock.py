@@ -60,6 +60,7 @@ class Stock:
     bloom_strength: float
     bloom_radius_mm: float
     notes: str
+    engine: str = "physical"  # "physical" (mode B) | "spectral" (mode C); set per render, not in TOML
 
     @property
     def layers(self) -> int:

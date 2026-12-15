@@ -9,7 +9,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import spectral
+from . import spectral, spectral_engine
 from .ops import gaussian_blur
 from .stock import Curve, Stock
 
@@ -123,8 +123,12 @@ def expose(
     highlight_boost: float,
     halation: float,
     bloom: float,
+    kelvin: float = 6500.0,
 ) -> torch.Tensor:
-    """Scene XYZ -> per-layer film exposure, relative so metered grey at box speed = 0.18."""
+    """Scene XYZ -> per-layer film exposure, relative so metered grey at box speed = 0.18.
+
+    Mode B integrates through a fitted 3×3 layer matrix; mode C (st.engine == "spectral")
+    reconstructs each pixel's spectrum under a blackbody of `kelvin`, the scene light."""
     dev = xyz.device
     if highlight_boost > 1.0 and bool(clipped.any()):
         c2x = spectral.SRGB_TO_XYZ if cam_to_xyz is None else cam_to_xyz
@@ -132,10 +136,13 @@ def expose(
 
     gain = 2.0**exposure_ev * (st.box_speed / ei) * meter_gain
 
-    m = torch.tensor(st.layer_matrix(lens_filter), device=dev, dtype=xyz.dtype)
-    e = torch.einsum("lc,chw->lhw", m, xyz)
-    filt = torch.tensor(st.filter_gains(LENS_FILTERS.get(lens_filter, 0.0)), device=dev, dtype=xyz.dtype)
-    e = (e * (gain * filt).view(-1, 1, 1)).clamp_min(1e-7)
+    if st.engine == "spectral":
+        e = (spectral_engine.expose(xyz, st, lens_filter, kelvin) * gain).clamp_min(1e-7)
+    else:
+        m = torch.tensor(st.layer_matrix(lens_filter), device=dev, dtype=xyz.dtype)
+        e = torch.einsum("lc,chw->lhw", m, xyz)
+        filt = torch.tensor(st.filter_gains(LENS_FILTERS.get(lens_filter, 0.0)), device=dev, dtype=xyz.dtype)
+        e = (e * (gain * filt).view(-1, 1, 1)).clamp_min(1e-7)
 
     # Halation: light reaching the base reflects back, mostly into the red (bottom) layer.
     if halation > 0 and float(st.halation_strength.max()) > 0:
@@ -237,6 +244,10 @@ class ScanParams:
 
 
 def channel_density(dd: torch.Tensor, st: Stock) -> torch.Tensor:
+    """Layer densities -> scanner channel densities: the crosstalk matrix (mode B) or dye
+    spectra integrated over the scanner's bands (mode C, colour film)."""
+    if st.engine == "spectral" and st.layers == 3:
+        return spectral_engine.channel_density(dd, st)
     base = torch.tensor([c.dmin for c in st.curves], device=dd.device, dtype=dd.dtype).view(-1, 1, 1)
     x = torch.tensor(st.crosstalk, device=dd.device, dtype=dd.dtype)
     return base + torch.einsum("cl,lhw->chw", x, dd)
@@ -410,7 +421,10 @@ def _auto_exposure_gain(pos: torch.Tensor) -> float:
 
 def negative_view(dd: torch.Tensor, st: Stock) -> torch.Tensor:
     """What the negative looks like on a light table (transmittance), roughly linear sRGB."""
-    t = 10.0 ** (-channel_density(dd, st))
+    if st.engine == "spectral" and st.layers == 3:
+        t = spectral_engine.light_table_view(dd, st)
+    else:
+        t = 10.0 ** (-channel_density(dd, st))
     if t.shape[0] == 1:
         t = t.expand(3, -1, -1)
     return (t / 0.6).clamp(0, 1)

@@ -16,6 +16,7 @@ export interface ScanParams {
 export interface Settings {
   stock: string;
   film_format: string;
+  engine: "physical" | "spectral";
   exposure_ev: number;
   ei: number | null;
   lens_filter: string;
