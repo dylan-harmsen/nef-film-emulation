@@ -15,7 +15,7 @@ from .export import save
 from .ops import device
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings
 from .pipeline import run as run_pipeline
-from .process import ALL_FILTERS, SCANNERS, ScanParams
+from .process import ALL_FILTERS, HALATION_COLORS, SCANNERS, ScanParams
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -42,6 +42,12 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--auto-meter", action="store_true")
     g.add_argument("--highlight-boost", type=float, default=12.0, help="how much brighter than the sensor clip light sources are assumed to be")
     g.add_argument("--halation", type=float, default=1.0, help="halation strength multiplier")
+    g.add_argument("--halation-size", type=float, default=1.0, help="halation radius multiplier")
+    g.add_argument("--halation-threshold", type=float, default=0.0, help="only light this many stops over grey causes halation (0 = all)")
+    g.add_argument("--halation-color", default="stock", choices=list(HALATION_COLORS),
+                   help="which layers the reflected light re-exposes: stock, red, orange, yellow, white (physical); pink, green, blue (creative)")
+    g.add_argument("--halation-layers", type=float, nargs=3, metavar=("R", "G", "B"), default=None,
+                   help="custom per-layer halation weights 0..1 (implies --halation-color custom)")
     g.add_argument("--bloom", type=float, default=1.0)
     g = d.add_argument_group("develop")
     g.add_argument("--push", type=float, default=0.0, help="push (+) / pull (-) in stops")
@@ -50,7 +56,8 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--seed", type=int, default=1)
     g = d.add_argument_group("scan")
     g.add_argument("--scanner", default="neutral", choices=list(SCANNERS), help="lab scanner look")
-    g.add_argument("--inversion", default="fixed", choices=["fixed", "auto"])
+    g.add_argument("--inversion", default="auto", choices=["fixed", "auto"],
+                   help="auto = lab-style neutral colour (default); fixed = keep the film's physical cast")
     g.add_argument("--no-auto-exposure", action="store_true", help="keep the negative's density as-is instead of normalising brightness like a lab")
     g.add_argument("--scan-ev", type=float, default=0.0)
     g.add_argument("--wb", type=float, default=6504.0, help="light colour (K) to neutralise in the scan")
@@ -95,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
         auto_meter=args.auto_meter,
         highlight_boost=args.highlight_boost,
         halation=args.halation,
+        halation_size=args.halation_size,
+        halation_threshold=args.halation_threshold,
+        halation_color="custom" if args.halation_layers else args.halation_color,
+        halation_layers=list(args.halation_layers) if args.halation_layers else None,
         bloom=args.bloom,
         push=args.push,
         grain=args.grain or "true",

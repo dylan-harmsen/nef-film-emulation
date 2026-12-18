@@ -66,10 +66,10 @@ def test_grey_under_balance_illuminant_scans_neutral(sid, level, dev):
     xyz = torch.tensor(w / w[1] * level, dtype=torch.float32, device=dev).view(3, 1, 1).expand(3, 4, 4).contiguous()
     e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
                highlight_boost=1, halation=0, bloom=0)
-    pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0))[:, 0, 0].cpu().numpy()
+    pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0, inversion="fixed"))[:, 0, 0].cpu().numpy()
     # Deep shadows sit in the toe, where per-layer toe differences give a small crossover;
     # consumer stocks (Gold) shoulder unevenly by design, giving warm highlights.
-    tol = 1.05 if level < 0.1 else 1.03 if level <= 0.18 else 1.08
+    tol = 1.06 if level < 0.1 else 1.03 if level <= 0.18 else 1.08
     assert pos.max() / pos.min() < tol
 
 
@@ -148,3 +148,44 @@ def test_clipped_coloured_light_keeps_its_colour(dev):
     rgb = torch.einsum("ij,jhw->ihw", torch.tensor(np.linalg.inv(c2x), dtype=torch.float32, device=dev), out)[:, 32, 32]
     assert float(rgb[2]) > 2.0  # reconstructed above the clip
     assert float(rgb[2]) > 3.0 * float(rgb[0])  # still clearly blue
+
+
+def _grey_scan(st, level, dev, push=0.0, inversion="auto"):
+    w = spectral.white_xyz(st.balance_kelvin)
+    xyz = torch.tensor(w / w[1] * level, dtype=torch.float32, device=dev).view(3, 1, 1).expand(3, 4, 4).contiguous()
+    e = expose(xyz, torch.zeros(3, 4, 4, device=dev), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
+               highlight_boost=1, halation=0, bloom=0)
+    p = ScanParams(blur_um=0, inversion=inversion, auto_exposure=False)
+    return scan(develop(e, st, push), st, push, 6.0, p, cast_gains=np.ones(st.layers))[:, 0, 0].cpu().numpy()
+
+
+def test_lab_auto_prints_gold_warm_and_cinestill_cool(dev):
+    gold = _grey_scan(stock.load("gold200"), 0.18, dev)
+    assert gold[0] > 1.05 * gold[2]
+    cine = _grey_scan(stock.load("cinestill800t"), 0.18, dev)
+    assert cine[2] > cine[0]
+
+
+def test_pushed_film_scans_contrastier(dev):
+    """A scanner converts every negative the same way, so a push's extra gamma shows."""
+    from filmsim.process import invert
+
+    st = stock.load("hp5")
+
+    def spread(push):
+        xyz = torch.tensor(spectral.white_xyz(st.balance_kelvin) * 0.09, dtype=torch.float32, device=dev).view(3, 1, 1)
+        xyz = xyz * torch.tensor([1.0, 4.0], device=dev).view(1, 1, 2)  # one stop under and over grey
+        e = expose(xyz, torch.zeros_like(xyz), st, 6.0, exposure_ev=0, ei=st.box_speed, lens_filter="none",
+                   highlight_boost=1, halation=0, bloom=0)
+        pos = invert(develop(e, st, push), st, push, 6.0, 0.0, 0.0)[0, 0].cpu().numpy()
+        return np.log2(pos[1] / pos[0])
+
+    assert spread(1.0) > 1.06 * spread(0.0)  # HP5: +13% gamma per stop, partly spent as toe speed
+
+
+def test_contrastier_stock_scans_contrastier(dev):
+    def spread(sid):
+        st = stock.load(sid)
+        return np.log2(_grey_scan(st, 0.5, dev, inversion="fixed")[1] / _grey_scan(st, 0.05, dev, inversion="fixed")[1])
+
+    assert spread("gold200") > 1.04 * spread("portra400")

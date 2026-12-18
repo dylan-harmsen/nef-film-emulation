@@ -60,6 +60,9 @@ class Stock:
     bloom_strength: float
     bloom_radius_mm: float
     notes: str
+    lab_warmth_mired: float = 0.0  # lab film-term colour balance in auto inversion (+ = warmer)
+    lab_tint: float = 0.0  # ... and green–magenta (+ = magenta), same units as the scan tint
+    lab_exposure_ev: float = 0.0  # ... and brightness, with auto exposure
     engine: str = "physical"  # "physical" (mode B) | "spectral" (mode C); set per render, not in TOML
 
     @property
@@ -114,6 +117,9 @@ def _parse(data: dict, stock_id: str) -> Stock:
         bloom_strength=b["strength"],
         bloom_radius_mm=b["radius_mm"],
         notes=data.get("notes", ""),
+        lab_warmth_mired=float(s.get("lab_warmth_mired", 0.0)),
+        lab_tint=float(s.get("lab_tint", 0.0)),
+        lab_exposure_ev=float(s.get("lab_exposure_ev", 0.0)),
     )
 
 

@@ -115,7 +115,16 @@ Controls: **exposure offset** (stops relative to meter), **rated speed / EI**,
   `E_l += k_l · (PSF_halation ∗ E_src)`, where the PSF radius comes from base thickness
   in mm (scaled by format) and `k_l` per layer comes from the stock (strong for
   Cinestill — no remjet; weak for Portra/Gold — anti-halation layer; ~0 for HP5).
-  A user slider scales it, defaulting to the stock's value.
+  User controls (Halation panel):
+  - *Amount* (0–500 %) scales the stock's strength.
+  - *Size* (×0.25–×4) scales the PSF radii.
+  - *Threshold* (creative, 0–6 stops): only light above `0.18·(2^t − 1)` feeds the halo,
+    so it stays around light sources and off bright walls and skies (0 = all light).
+  - *Colour*: which layers the reflected light re-exposes. Light returns from the base
+    and reaches the red layer first, so red → orange → yellow → white are physical
+    (thinner or missing filter layers); pink, green and blue are creative; custom sets
+    per-layer weights. Presets are scaled by the stock's strongest layer. B&W film has
+    one layer and ignores the colour.
 - **Bloom**: a subtle, smaller PSF for scattering within the emulsion, all layers.
 
 ### 3.3 Develop
@@ -151,7 +160,7 @@ Two renderers producing the same statistics (ADR-0003):
 
 ### 3.5 Scan
 Controls: **scanner** (Neutral, Frontier-ish, Noritsu-ish presets — taste, not
-physics), **colour** (Auto / Fixed), **auto exposure** (on by default), **white balance**
+physics), **colour** (Lab auto — default / As film), **auto exposure** (on by default), **white balance**
 (temperature, tint), **contrast**, **saturation**, **black point**.
 
 - The scanner's optics blur transmitted light (not density) before inversion; this
@@ -164,14 +173,24 @@ physics), **colour** (Auto / Fixed), **auto exposure** (on by default), **white 
 
 - Scanner channel densities = dye crosstalk matrix · layer densities + base (orange
   mask for colour negative).
-- Inversion: per-channel `positive = 0.18 · 10^((D − D_ref)/γ_c)` with `D_ref`/`γ_c` from
-  the stock's metered grey, base fog removed as the black point.
+- Inversion: per-channel `positive = 0.18 · 10^((D − D_ref)/γ_c)`. `D_ref` is the
+  stock's metered grey at the chosen push; `γ_c` is the stock's *unpushed* channel
+  slope × `SCAN_GAMMA / mean layer gamma` (0.62), as a scanner with one standard
+  conversion for all film of a kind: channels stay in step at grey, but a contrastier
+  stock or a pushed roll scans contrastier. Base fog is removed as the black point.
 - Colour:
   - Fixed: the film's colour cast is kept (tungsten film in daylight stays blue).
   - Auto (lab-style): per-channel black points, and most (85 %) of the scene light's
     cast removed. The light's colour comes from the camera's own auto white balance
     estimate, pushed through the simulation as a grey card — so scene colours (an
-    orange wall) are not mistaken for a cast.
+    orange wall) are not mistaken for a cast. The auto black point is capped at 0.3 ×
+    the channel median so a flat or foggy frame isn't stretched into grain.
+  - Lab film terms (auto only): labs set a colour balance and density per film type, so
+    each stock file can give `lab_warmth_mired`, `lab_tint` and `lab_exposure_ev`
+    (Portra warm-yellow and bright, Gold yellow-golden, Cinestill a cool cyan-green
+    residue). A look, not physics.
+- Every scanner preset lifts the deepest blacks slightly (lab scans don't crush black);
+  B&W gets less of the lift (silver scans keep deeper blacks).
 - Auto exposure (independent of colour): centre-weighted log-mean brightness normalised
   like a lab scan, held back when it would push the frame's bright areas far past the
   scanner white point.
@@ -266,4 +285,5 @@ Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; F
 | **M1.6** | `.exe` packaging (pywebview + PyInstaller): one-folder build (CUDA libraries are too large for a one-file exe), native window on WebView2 with browser fallback, fixed local port so window state persists, close guard while renders run, log file in `%LOCALAPPDATA%\filmsim`, `--self-test` for build verification. |
 | **M2** | Video: MP4/MOV in, H.264 MP4 or ProRes MOV out, audio kept, clip-level metering, timeline scrubber in the GUI. |
 | **M3** | Spectral mode C: Jakob–Hanika upsampling under the scene's blackbody, spectral lens filters, spectral dyes and scanner bands, all as GPU lookup tables; engine switch in the GUI (saved in sidecars) and `--engine` on the CLI. |
+| **v1.1** | Lab auto by default; halation size, threshold and colour (per-layer) controls; fixed-gamma scanner conversion (stock and push contrast show); lab film terms; slightly lifted scan blacks; stocks tuned against reference scans by matching tone and colour statistics per tonal range (black/mid/white L*, chroma, a*/b* casts in shadows, mid-tones and highlights): Portra bright, warm-yellow and natural; Gold yellow-golden and punchy; Cinestill contrastier, cyan-green and less saturated with stronger halation; HP5 punchier (γ 0.66) with deep blacks. |
 | Later | Film borders, then other parked items. |

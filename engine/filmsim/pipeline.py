@@ -49,6 +49,10 @@ class Settings:
     auto_meter: bool = False
     highlight_boost: float = 12.0
     halation: float = 1.0
+    halation_size: float = 1.0  # × the stock's halo radii
+    halation_threshold: float = 0.0  # stops over grey below which light causes no halation (0 = all light)
+    halation_color: str = "stock"  # see process.HALATION_COLORS
+    halation_layers: list[float] | None = None  # [red, green, blue] weights when halation_color == "custom"
     bloom: float = 1.0
     # Develop
     push: float = 0.0
@@ -117,6 +121,10 @@ def _expose(xyz, clipped, st, s: Settings, dec: Decoded, pixel_um: float, meter_
         halation=s.halation,
         bloom=s.bloom,
         kelvin=spectral_engine.cct(np.asarray(dec.scene_white_xyz)),
+        halation_size=s.halation_size,
+        halation_threshold=s.halation_threshold,
+        halation_color=s.halation_color,
+        halation_layers=s.halation_layers,
     )
 
 
@@ -201,7 +209,8 @@ def run(
         else:
             y0, x0, h, w = crop
             base_um = _pixel_um(s, max(full_h, full_w))
-            margin = int(math.ceil(CROP_MARGIN_MM * 1000.0 / base_um))
+            reach_mm = 3.0 * max(st.halation_radius_mm) * s.halation_size  # 3σ of the widest halo
+            margin = int(math.ceil(max(CROP_MARGIN_MM, reach_mm) * 1000.0 / base_um))
             ya, xa = max(0, y0 - margin), max(0, x0 - margin)
             yb, xb = min(full_h, y0 + h + margin), min(full_w, x0 + w + margin)
             xyz = torch.from_numpy(np.ascontiguousarray(dec.xyz[:, ya:yb, xa:xb])).to(dev)

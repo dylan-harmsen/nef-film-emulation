@@ -17,9 +17,9 @@ blue  = [[450, 22, 18, 1.0]]
 [curves]
 # Per layer [red, green, blue]; log10 exposure is relative to metered grey at box speed.
 dmin      = [0.22, 0.62, 0.86]
-gamma     = [0.58, 0.60, 0.63]
-toe       = [-1.15, -1.15, -1.10]
-toe_width = [0.28, 0.28, 0.26]
+gamma     = [0.56, 0.58, 0.60]   # soft: Portra scans low-contrast
+toe       = [-1.15, -1.20, -1.10]   # green toe earliest: faintly green-teal shadows
+toe_width = [0.32, 0.32, 0.30]   # gentle toe: open, slightly lifted shadows
 range     = [2.4, 2.5, 2.6]
 shoulder  = [3.0, 3.0, 3.0]
 
@@ -27,9 +27,12 @@ shoulder  = [3.0, 3.0, 3.0]
 push_gamma_per_stop = 0.10   # estimated from E-4050 push guidance
 push_fog_per_stop = 0.03     # estimated
 push_speed_per_stop = 0.06   # log10 toe shift per stop; estimated
-interlayer = 0.12            # estimated: Portra is low-saturation
+interlayer = 0.16            # estimated: natural saturation, vivid reds (reference scans)
 
 [scan]
+lab_warmth_mired = 16        # labs print Portra warm-yellow (reference scans: b* +9 in mid-tones)
+lab_tint = -0.8              # ... and slightly green rather than magenta
+lab_exposure_ev = 0.35       # Portra is scanned bright and airy
 # Rows: scanner R, G, B density; columns: cyan, magenta, yellow dye density.
 crosstalk = [[1.00, 0.06, 0.02],
              [0.05, 1.00, 0.09],

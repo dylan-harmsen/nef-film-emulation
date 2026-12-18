@@ -15,8 +15,8 @@ blue  = [[445, 20, 20, 1.0]]
 
 [curves]
 dmin      = [0.20, 0.55, 0.78]
-gamma     = [0.64, 0.66, 0.69]
-toe       = [-1.0, -1.0, -0.95]
+gamma     = [0.66, 0.68, 0.70]   # contrastier than Portra (cine negative scanned for stills)
+toe       = [-0.92, -1.0, -1.02]   # red toe later: cyan-teal shadows
 toe_width = [0.26, 0.26, 0.25]
 range     = [2.2, 2.3, 2.4]
 shoulder  = [2.6, 2.6, 2.6]
@@ -25,9 +25,11 @@ shoulder  = [2.6, 2.6, 2.6]
 push_gamma_per_stop = 0.12   # estimated
 push_fog_per_stop = 0.04     # estimated
 push_speed_per_stop = 0.07   # estimated
-interlayer = 0.18            # estimated
+interlayer = 0.12            # estimated: moodier, less saturated than it looks on paper
 
 [scan]
+lab_warmth_mired = -6        # a cool residue survives the lab's correction
+lab_tint = -1.6              # ... towards cyan-green (reference scans: green-cyan highlights)
 crosstalk = [[1.00, 0.07, 0.02],
              [0.06, 1.00, 0.10],
              [0.02, 0.09, 1.00]]
@@ -41,7 +43,7 @@ fast_amplitude_ratio = 3.5
 
 [halation]
 # Strong: no remjet / anti-halation backing. Mostly re-exposes the red (bottom) layer.
-strength = [0.10, 0.022, 0.002]
+strength = [0.12, 0.026, 0.002]
 radius_mm = [0.12, 0.40]
 weights = [0.55, 0.45]
 

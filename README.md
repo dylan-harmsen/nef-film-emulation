@@ -102,18 +102,21 @@ Useful options (`uv run filmsim develop -h` for all):
 | | `--filter 85B` | Lens filter: colour film 85B/80A etc. (85B warms daylight for tungsten film); B&W film `yellow`/`orange`/`red`/`green` |
 | | `--auto-meter` | Re-meter frames that were badly exposed in camera |
 | | `--halation`, `--highlight-boost` | Halation strength; how bright fully clipped light sources are assumed to be |
+| | `--halation-size`, `--halation-threshold` | Halo radius multiplier; only light this many stops over grey glows (0 = all) |
+| | `--halation-color red\|orange\|yellow\|white\|pink\|green\|blue`, `--halation-layers R G B` | Which layers the halo re-exposes: a preset, or custom weights 0–1 |
 | Develop | `--push 1` | Push (+) or pull (−) processing in stops |
 | Grain | `--grain true\|fast\|off`, `--seed` | Grain renderer (default: true for photos, fast for video) and repeatable grain pattern |
 | Scan | `--scanner neutral\|frontier\|noritsu` | Lab scanner look |
-| | `--inversion fixed\|auto` | Colour: fixed = physical colour casts kept; auto = lab-style neutralising |
+| | `--inversion auto\|fixed` | Colour: auto (default) = lab-style neutralising with the lab's per-film colour; fixed = physical colour casts kept |
 | | `--no-auto-exposure` | Keep the negative's density instead of normalising brightness like a lab |
 | | `--wb`, `--tint`, `--contrast`, `--saturation`, `--scan-ev` | Scanner corrections |
 | Output | `--type jpg\|tiff\|png`, `--size`, `--negative` | Format, long edge in px, also save the negative |
 | | `--video-codec h264\|prores` | Video output: H.264 `.mp4` or ProRes 422 HQ `.mov` |
 
-The camera's white balance is deliberately ignored (ADR-0004): tungsten film in daylight
-comes out blue, as it does on real film. Use `--inversion auto`, `--wb` or `--filter`
-to correct it the way a lab or film shooter would.
+The camera's white balance is deliberately ignored (ADR-0004): on the negative, tungsten
+film in daylight is blue, as on real film. The default lab-style scan (`--inversion auto`)
+corrects most of that like a lab would; use `--inversion fixed` to see the film's raw
+cast, or `--wb` / `--filter` to correct it yourself.
 
 ## Tests
 

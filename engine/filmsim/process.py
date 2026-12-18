@@ -27,7 +27,26 @@ LENS_FILTERS = {  # colour-conversion filters for colour film: mired shift
 BW_FILTERS = list(spectral.CONTRAST_FILTERS)  # contrast filters for B&W film (spectral)
 ALL_FILTERS = list(LENS_FILTERS) + BW_FILTERS
 
+# Halation colour: how strongly the reflected light re-exposes each layer [red, green, blue],
+# relative to the stock's strongest layer. Light comes back from the base, reaching the red
+# layer first, so red → orange → yellow → white are physical (thinner or missing filter
+# layers); pink, green and blue are creative.
+HALATION_COLORS: dict[str, tuple[float, float, float] | None] = {
+    "stock": None,
+    "red": (1.0, 0.12, 0.0),
+    "orange": (1.0, 0.45, 0.03),
+    "yellow": (1.0, 0.95, 0.08),
+    "white": (1.0, 1.0, 1.0),
+    "pink": (1.0, 0.1, 0.55),
+    "green": (0.1, 1.0, 0.1),
+    "blue": (0.05, 0.25, 1.0),
+    "custom": None,
+}
+
 GREY = 0.18
+BW_LIFT = 0.4  # silver scans keep deeper blacks than dye scans (reference HP5 scans)
+SCAN_GAMMA = 0.62  # the gamma a scanner's standard negative conversion expects
+AUTO_BLACK_MAX = 0.3  # lab auto black point at most this × the channel median
 LOG_GREY = math.log10(GREY)
 AUTO_METER_TARGET = 0.10  # weighted log-mean of a typical well-exposed scene
 D65_WHITE = spectral.white_xyz(6504.0)
@@ -124,6 +143,10 @@ def expose(
     halation: float,
     bloom: float,
     kelvin: float = 6500.0,
+    halation_size: float = 1.0,
+    halation_threshold: float = 0.0,
+    halation_color: str = "stock",
+    halation_layers: list[float] | None = None,
 ) -> torch.Tensor:
     """Scene XYZ -> per-layer film exposure, relative so metered grey at box speed = 0.18.
 
@@ -145,19 +168,37 @@ def expose(
         e = (e * (gain * filt).view(-1, 1, 1)).clamp_min(1e-7)
 
     # Halation: light reaching the base reflects back, mostly into the red (bottom) layer.
-    if halation > 0 and float(st.halation_strength.max()) > 0:
-        src = e[0:1]
+    k = halation_strengths(st, halation_color, halation_layers)
+    if halation > 0 and float(k.max()) > 0:
+        src = e[0:1]  # mostly red light gets through the emulsion to the base
+        if halation_threshold > 0:  # creative: only light above ~threshold stops over grey
+            src = (src - GREY * (2.0**halation_threshold - 1.0)).clamp_min(0.0)
         halo = torch.zeros_like(src)
         for r_mm, w in zip(st.halation_radius_mm, st.halation_weights):
-            halo += w * gaussian_blur(src, r_mm * 1000.0 / pixel_um)
-        k = torch.tensor(st.halation_strength, device=dev, dtype=e.dtype).view(-1, 1, 1)
-        e = e + halation * k * halo
+            halo += w * gaussian_blur(src, r_mm * halation_size * 1000.0 / pixel_um)
+        e = e + halation * torch.tensor(k, device=dev, dtype=e.dtype).view(-1, 1, 1) * halo
 
     # Bloom: scattering inside the emulsion, energy conserving.
     if bloom > 0 and st.bloom_strength > 0:
         b = min(1.0, st.bloom_strength * bloom)
         e = (1.0 - b) * e + b * gaussian_blur(e, st.bloom_radius_mm * 1000.0 / pixel_um)
     return e
+
+
+def halation_strengths(st: Stock, color: str = "stock", layers: list[float] | None = None) -> np.ndarray:
+    """Per-layer halation strength: the stock's own, or its strongest layer's value spread
+    over the layers by a colour preset or custom weights."""
+    if st.layers == 1 or color == "stock":
+        return np.asarray(st.halation_strength, dtype=np.float64)
+    if color == "custom":
+        weights = np.clip(np.asarray(layers if layers is not None else [1.0, 0.0, 0.0], dtype=np.float64), 0.0, 1.0)
+    elif color in HALATION_COLORS:
+        weights = np.asarray(HALATION_COLORS[color], dtype=np.float64)
+    else:
+        raise ValueError(f"Unknown halation colour '{color}'")
+    if weights.shape != (st.layers,):
+        raise ValueError(f"halation_layers needs {st.layers} values")
+    return float(np.max(st.halation_strength)) * weights
 
 
 # --- Develop ----------------------------------------------------------------------------
@@ -201,7 +242,7 @@ class Scanner:
     matrix: tuple = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))  # linear RGB, rows sum to 1
     shadow_tint: tuple = (0.0, 0.0, 0.0)  # per-channel gain offsets in the shadows
     highlight_tint: tuple = (0.0, 0.0, 0.0)  # ... and in the highlights
-    black_lift: float = 0.0
+    black_lift: float = 0.005  # lab scans don't crush black (reference scans: L* 4–7 at the 2nd percentile)
 
 
 SCANNERS = {
@@ -214,6 +255,7 @@ SCANNERS = {
         matrix=((1.04, -0.02, -0.02), (-0.03, 1.02, 0.01), (-0.02, 0.05, 0.97)),
         shadow_tint=(-0.05, 0.015, 0.02),
         highlight_tint=(0.02, 0.0, -0.025),
+        black_lift=0.004,
     ),
     # Noritsu-ish: neutral-warm, true reds, softer contrast and highlight roll-off,
     # slightly lifted shadows.
@@ -224,7 +266,7 @@ SCANNERS = {
         matrix=((1.03, -0.02, -0.01), (-0.01, 1.01, 0.0), (0.0, -0.02, 1.02)),
         shadow_tint=(0.015, 0.0, -0.015),
         highlight_tint=(0.025, 0.006, -0.025),
-        black_lift=0.008,
+        black_lift=0.012,
     ),
 }
 
@@ -232,7 +274,7 @@ SCANNERS = {
 @dataclass
 class ScanParams:
     scanner: str = "neutral"  # rendering preset, see SCANNERS
-    inversion: str = "fixed"  # colour: "fixed" keeps the film's cast, "auto" neutralises it like a lab
+    inversion: str = "auto"  # colour: "fixed" keeps the film's cast, "auto" neutralises it like a lab
     auto_exposure: bool = True  # normalise brightness like a lab scan (independent of colour)
     exposure_ev: float = 0.0
     wb_kelvin: float = 6504.0  # light colour to neutralise; 6504 = no change
@@ -275,13 +317,19 @@ def _tone(x: torch.Tensor, contrast: float, white_stops: float = WHITE_STOPS) ->
 
 
 def invert(dd: torch.Tensor, st: Stock, push: float, pixel_um: float, black_point: float, blur_um: float) -> torch.Tensor:
-    """Negative -> linear positive per channel, anchored so metered grey -> 0.18."""
+    """Negative -> linear positive per channel, anchored so metered grey -> 0.18.
+
+    Like a lab scanner with one conversion for all film of a kind: each channel is
+    balanced at grey and scaled by the stock's own unpushed channel slope, then by
+    SCAN_GAMMA / the stock's mean layer gamma, so a contrastier stock (or a pushed roll)
+    scans contrastier, while layers stay in step at grey."""
     dev = dd.device
     d = _scanner_optics(channel_density(dd, st), pixel_um, blur_um)
     ref = channel_density(develop_reference(st, push, 0.0, dev), st)
-    hi = channel_density(develop_reference(st, push, 0.15, dev), st)
-    lo = channel_density(develop_reference(st, push, -0.15, dev), st)
-    gamma = ((hi - lo) / 0.30).clamp_min(0.05)
+    hi = channel_density(develop_reference(st, 0.0, 0.15, dev), st)
+    lo = channel_density(develop_reference(st, 0.0, -0.15, dev), st)
+    stock_gamma = float(np.mean([c.gamma for c in st.curves]))
+    gamma = ((hi - lo) / 0.30).clamp_min(0.05) * (SCAN_GAMMA / stock_gamma)
     base = channel_density(torch.zeros_like(ref), st)
 
     pos = GREY * 10.0 ** ((d - ref) / gamma)
@@ -316,9 +364,14 @@ def measure_scan(
     blacks = [0.0] * pos.shape[0]
     if p.inversion == "auto":
         small = F.interpolate(pos[None], size=(120, 180), mode="area")[0].clamp_min(1e-6)
-        blacks = (torch.quantile(small.flatten(1), 0.002, dim=1) * 0.9).tolist()
+        flat = small.flatten(1)
+        # Black at the darkest tones, but never above a fraction of the median: a flat or
+        # foggy frame must not be stretched until grain dominates (a lab wouldn't).
+        blacks = torch.minimum(torch.quantile(flat, 0.002, dim=1) * 0.9, AUTO_BLACK_MAX * flat.median(dim=1).values).tolist()
         pos = _auto_colour(pos, cast_gains, blacks)
-    gain = _auto_exposure_gain(pos) if p.auto_exposure else 1.0
+        if (st.lab_warmth_mired or st.lab_tint) and pos.shape[0] == 3:
+            pos = pos * torch.tensor(lab_warmth_gains(st), device=pos.device, dtype=pos.dtype).view(3, 1, 1)
+    gain = _auto_exposure_gain(pos) * 2.0**st.lab_exposure_ev if p.auto_exposure else 1.0
     return ScanStats(blacks=blacks, exposure_gain=gain)
 
 
@@ -343,13 +396,15 @@ def scan(
     pos = invert(dd, st, push, pixel_um, p.black_point, p.blur_um)
     if p.inversion == "auto":
         pos = _auto_colour(pos, cast_gains, stats.blacks)
+        if (st.lab_warmth_mired or st.lab_tint) and pos.shape[0] == 3:
+            pos = pos * torch.tensor(lab_warmth_gains(st), device=dev, dtype=pos.dtype).view(3, 1, 1)
     pos = pos * (stats.exposure_gain * 2.0**p.exposure_ev)
     sc = SCANNERS.get(p.scanner, SCANNERS["neutral"])
     contrast = p.contrast * sc.contrast
 
     if pos.shape[0] == 1:  # B&W: one silver image, no colour controls
         out = _tone(pos, contrast, sc.white_stops).expand(3, -1, -1)
-        return _lift(out, sc.black_lift)
+        return _lift(out, sc.black_lift * BW_LIFT)
 
     gains = spectral.kelvin_to_srgb_gains(p.wb_kelvin) * np.array([1.0, 2.0 ** (-0.1 * p.tint), 1.0])
     gains = gains / gains[1]
@@ -394,6 +449,14 @@ def _tone_rgb(pos: torch.Tensor, contrast: float, white_stops: float = WHITE_STO
 AUTO_NEUTRALISE = 0.85  # share of the light's cast a lab-style scan removes
 AUTO_TARGET = 0.11  # centre-weighted log-mean the lab scan normalises the positive to
 AUTO_HIGHLIGHT_STOPS = 2.6  # keep the scene's bright areas (97th pct) mostly below this over grey
+
+
+def lab_warmth_gains(st: Stock) -> np.ndarray:
+    """The lab's film-term colour balance for a stock (Frontier/Noritsu set one per film
+    type): gains that neutralise a light `lab_warmth_mired` bluer than D65, plus a tint."""
+    g = spectral.kelvin_to_srgb_gains(1e6 / (1e6 / 6504.0 - st.lab_warmth_mired))
+    g = g * np.array([1.0, 2.0 ** (-0.1 * st.lab_tint), 1.0])
+    return g / g[1]
 
 
 def _auto_colour(pos: torch.Tensor, cast_gains: np.ndarray | None, blacks: list[float]) -> torch.Tensor:

@@ -23,6 +23,10 @@ export interface Settings {
   auto_meter: boolean;
   highlight_boost: number;
   halation: number;
+  halation_size: number;
+  halation_threshold: number;
+  halation_color: string;
+  halation_layers: number[] | null;
   bloom: number;
   push: number;
   grain: "true" | "fast" | "off";
@@ -46,6 +50,7 @@ export interface Info {
   formats: string[];
   filters: Record<string, string[]>; // by stock kind
   scanners: string[];
+  halation_colors: string[];
   defaults: Settings;
 }
 

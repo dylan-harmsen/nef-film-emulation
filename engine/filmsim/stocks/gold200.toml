@@ -18,19 +18,21 @@ blue  = [[445, 22, 20, 1.0]]
 # Per layer [red, green, blue]. The blue-sensitive layer shoulders earlier than the
 # others, so highlights carry less yellow dye and print warm/golden (estimated shape).
 dmin      = [0.24, 0.64, 0.88]
-gamma     = [0.62, 0.65, 0.66]
+gamma     = [0.66, 0.68, 0.68]   # punchier than Portra
 toe       = [-1.05, -1.05, -1.0]
 toe_width = [0.27, 0.27, 0.26]
-range     = [2.4, 2.3, 2.05]
+range     = [2.4, 2.4, 2.05]
 shoulder  = [2.8, 2.8, 2.4]
 
 [develop]
 push_gamma_per_stop = 0.12   # estimated
 push_fog_per_stop = 0.04     # estimated
 push_speed_per_stop = 0.06   # estimated
-interlayer = 0.24            # estimated: Gold is more saturated than Portra
+interlayer = 0.30            # estimated: Gold is clearly more saturated than Portra
 
 [scan]
+lab_warmth_mired = 32        # the golden, nostalgic consumer-lab look (reference scans: b* +13)
+lab_tint = -1.1              # yellow-golden, not amber or pink
 # Rows: scanner R, G, B density; columns: cyan, magenta, yellow dye density.
 crosstalk = [[1.00, 0.08, 0.03],
              [0.06, 1.00, 0.11],

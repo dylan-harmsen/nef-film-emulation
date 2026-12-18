@@ -21,7 +21,7 @@ from . import library, paths, video
 from . import stock as stocks
 from .darkroom import PREVIEW_LONG_EDGE, Darkroom
 from .pipeline import FORMATS_LONG_EDGE_MM, Settings, load_stock
-from .process import BW_FILTERS, LENS_FILTERS, SCANNERS
+from .process import BW_FILTERS, HALATION_COLORS, LENS_FILTERS, SCANNERS, halation_strengths
 
 UI_DIST = paths.ui_dist()
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
@@ -61,7 +61,7 @@ def _image_path(path: str) -> Path:
 def _settings(d: dict | None) -> Settings:
     try:
         s = Settings.from_dict(d or {})
-        load_stock(s)
+        halation_strengths(load_stock(s), s.halation_color, s.halation_layers)
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(400, f"bad settings: {exc}") from exc
     return s
@@ -92,6 +92,7 @@ def info():
         "filters": {"color_negative": list(LENS_FILTERS), "bw_negative": ["none", *BW_FILTERS]},
         "scanners": list(SCANNERS),
         "engines": ["physical", "spectral"],
+        "halation_colors": list(HALATION_COLORS),
         "defaults": Settings().to_dict(),
     }
 

@@ -1027,3 +1027,34 @@ footer {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+.swatches {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 0;
+  font-size: 10px;
+  line-height: 18px;
+  color: #ddd;
+  background: #2a2a2a;
+  cursor: pointer;
+}
+.swatch.active {
+  outline: 2px solid var(--accent, #e8553d);
+  outline-offset: 2px;
+}
+.swatch-stock { background: linear-gradient(135deg, #d8452e, #6b2a20); }
+.swatch-red { background: #d8402a; }
+.swatch-orange { background: #ef8a24; }
+.swatch-yellow { background: #f0cf3a; }
+.swatch-white { background: #eeeeee; }
+.swatch-pink { background: #ec5fa6; }
+.swatch-green { background: #57c765; }
+.swatch-blue { background: #4d79ff; }

@@ -124,7 +124,7 @@ def test_grey_scans_neutral_in_spectral_mode(sid, level, dev):
     st = spectral_stock(sid)
     w = spectral.white_xyz(st.balance_kelvin)
     e = _expose(st, patch(w / w[1] * level, dev), dev, st.balance_kelvin)
-    pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0))[:, 0, 0].cpu().numpy()
+    pos = scan(develop(e, st, 0.0), st, 0.0, 6.0, ScanParams(blur_um=0, inversion="fixed"))[:, 0, 0].cpu().numpy()
     # As mode B, plus a little: finite scanner bands make dye density slightly nonlinear.
     tol = 1.06 if level < 0.1 else 1.03 if level <= 0.18 else 1.08
     assert pos.max() / pos.min() < tol

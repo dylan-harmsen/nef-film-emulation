@@ -14,7 +14,7 @@ pan = [[430, 40, 45, 0.85], [540, 35, 35, 0.75], [625, 35, 16, 1.0]]
 
 [curves]
 dmin      = [0.30]   # base + fog
-gamma     = [0.62]   # contrast index 0.62, ID-11 stock
+gamma     = [0.66]   # CI 0.62 in ID-11 per datasheet; labs develop a little punchier (reference scans)
 toe       = [-1.2]
 toe_width = [0.30]
 range     = [2.3]

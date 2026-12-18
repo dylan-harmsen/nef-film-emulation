@@ -1,6 +1,18 @@
 import type { Info, ScanParams, Settings, StockInfo } from "../api";
 import { Section, Segmented, Slider, Toggle } from "./Controls";
 
+const HALATION_INFO: Record<string, string> = {
+  stock: "Stock: the film's own halo (red on Cinestill; faint red-orange on stocks with an anti-halation layer).",
+  red: "Red: reflected light only reaches the bottom, red-sensitive layer.",
+  orange: "Orange: also reaches the green layer a little.",
+  yellow: "Yellow: reaches the red and green layers equally.",
+  white: "White: re-exposes every layer — a neutral glow.",
+  pink: "Pink: creative — red and blue layers.",
+  green: "Green: creative — green layer only.",
+  blue: "Blue: creative — mostly the blue layer.",
+  custom: "Custom: set how strongly each layer is re-exposed.",
+};
+
 export type FieldKey = Exclude<keyof Settings, "scan"> | `scan.${keyof ScanParams}`;
 
 interface Props {
@@ -173,17 +185,6 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
         </div>
         <Toggle label="Auto-meter" checked={s.auto_meter} onChange={(v) => set("auto_meter", v)} hint="Ignore the camera's exposure and re-meter the frame (centre-weighted)" />
         <Slider
-          label="Halation"
-          value={s.halation}
-          min={0}
-          max={3}
-          step={0.05}
-          defaultValue={d.halation}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(v) => set("halation", v)}
-          hint="Light reflecting off the film base back into the emulsion. 100% = the stock's physical value."
-        />
-        <Slider
           label="Bloom"
           value={s.bloom}
           min={0}
@@ -205,6 +206,88 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           onChange={(v) => set("highlight_boost", v)}
           hint="How much brighter than the sensor's clipping point fully blown light sources really were. Drives halation around lights."
         />
+      </Section>
+
+      <Section title="Halation" aside={s.halation === 0 ? "off" : `${Math.round(s.halation * 100)}%`}>
+        <Slider
+          label="Amount"
+          value={s.halation}
+          min={0}
+          max={5}
+          step={0.05}
+          defaultValue={d.halation}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(v) => set("halation", v)}
+          hint="Light reflecting off the film base back into the emulsion. 100% = the stock's physical value."
+        />
+        <Slider
+          label="Size"
+          value={s.halation_size}
+          min={0.25}
+          max={4}
+          step={0.05}
+          scale="log"
+          defaultValue={d.halation_size}
+          format={(v) => `×${v.toFixed(2)}`}
+          onChange={(v) => set("halation_size", v)}
+          hint="Radius of the glow. Physically set by the base thickness; larger reads as a softer, wider halo."
+        />
+        <Slider
+          label="Threshold"
+          value={s.halation_threshold}
+          min={0}
+          max={6}
+          step={0.25}
+          defaultValue={d.halation_threshold}
+          format={(v) => (v === 0 ? "all light" : `+${v.toFixed(2)} stops`)}
+          onChange={(v) => set("halation_threshold", v)}
+          hint="Creative: only light this many stops above grey causes halation, so it stays around light sources and off bright walls and skies."
+        />
+        {!bw && (
+          <>
+            <div className="row">
+              <span className="row-label" title="Which film layers the reflected light re-exposes, i.e. the colour of the halo">
+                Colour
+              </span>
+              <div className="swatches">
+                {info.halation_colors.map((c) => (
+                  <button
+                    key={c}
+                    className={`swatch swatch-${c}${s.halation_color === c ? " active" : ""}`}
+                    title={HALATION_INFO[c] ?? c}
+                    aria-label={c}
+                    aria-pressed={s.halation_color === c}
+                    onClick={() => {
+                      set("halation_color", c);
+                      if (c === "custom" && !s.halation_layers) set("halation_layers", [1, 0.2, 0]);
+                    }}
+                  >
+                    {c === "stock" ? "S" : c === "custom" ? "…" : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {s.halation_color === "custom" &&
+              (["Red layer", "Green layer", "Blue layer"] as const).map((label, i) => (
+                <Slider
+                  key={label}
+                  label={label}
+                  value={(s.halation_layers ?? [1, 0.2, 0])[i]}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={[1, 0.2, 0][i]}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => {
+                    const l = [...(s.halation_layers ?? [1, 0.2, 0])];
+                    l[i] = v;
+                    set("halation_layers", l);
+                  }}
+                />
+              ))}
+            <p className="note">{HALATION_INFO[s.halation_color]}</p>
+          </>
+        )}
       </Section>
 
       <Section title="Develop" aside={s.push === 0 ? "normal" : `${s.push > 0 ? "push" : "pull"} ${Math.abs(s.push)}`}>
@@ -261,14 +344,14 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
         </div>
         {!bw && (
         <div className="row">
-          <span className="row-label" title="Fixed keeps the film's colour cast; Auto removes most of it like a lab">Colour</span>
+          <span className="row-label" title="Lab auto removes most of the light's colour cast like a lab; As film keeps the film's physical cast">Colour</span>
           <Segmented
             small
             value={s.scan.inversion}
             onChange={(v) => set("scan.inversion", v)}
             options={[
+              { value: "auto", label: "Lab auto", title: "Neutralise the light's cast like a lab scanner (default)" },
               { value: "fixed", label: "As film", title: "Keep the film's physical colour cast" },
-              { value: "auto", label: "Lab auto", title: "Neutralise the light's cast like a lab scanner" },
             ]}
           />
         </div>
