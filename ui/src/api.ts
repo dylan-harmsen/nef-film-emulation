@@ -31,6 +31,9 @@ export interface Settings {
   push: number;
   grain: "true" | "fast" | "off";
   seed: number;
+  gate_weave: number;
+  flicker: number;
+  video_fps: number;
   scan: ScanParams;
 }
 

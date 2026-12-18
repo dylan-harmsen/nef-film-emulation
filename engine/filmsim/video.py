@@ -16,6 +16,7 @@ import re
 import subprocess
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +27,8 @@ import torch
 
 from .decode import CLIP_THRESHOLD, D65_WHITE, RASTER_CONTRAST, Decoded, decode_rgb
 from .ops import device
-from .pipeline import FrameStats, Settings, measure, run
+from . import motion
+from .pipeline import FORMATS_LONG_EDGE_MM, STATS_LONG_EDGE, FrameStats, Settings, measure, run
 from .process import ScanStats
 from .spectral import SRGB_TO_XYZ
 
@@ -136,18 +138,27 @@ def default_time(info: VideoInfo) -> float:
     return round(info.duration * 0.2, 3)
 
 
-def read_frame(path: str | Path, t: float | None = None, info: VideoInfo | None = None, bits: int = 16) -> np.ndarray:
-    """One frame at time t (seconds) as (H, W, 3) float32 0..1, rotated for display."""
+def read_frame(
+    path: str | Path, t: float | None = None, info: VideoInfo | None = None, bits: int = 16, long_edge: int | None = None
+) -> np.ndarray:
+    """One frame at time t (seconds) as (H, W, 3) float32 0..1, rotated for display;
+    downscaled by ffmpeg to `long_edge` if given (much less data to move)."""
     info = info or probe(path)
     t = default_time(info) if t is None else min(max(0.0, t), max(0.0, info.duration - 0.5 / info.fps))
     pix = "rgb48le" if bits == 16 else "rgb24"
-    cmd = [ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-map", "0:v:0", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", pix, "-"]
+    w, h = info.width, info.height
+    scale: list[str] = []
+    if long_edge and max(w, h) > long_edge:
+        f = long_edge / max(w, h)
+        w, h = max(2, round(w * f / 2) * 2), max(2, round(h * f / 2) * 2)
+        scale = ["-vf", f"scale={w}:{h}:flags=area"]
+    cmd = [ffmpeg_exe(), "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-map", "0:v:0", *scale, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", pix, "-"]
     data = subprocess.run(cmd, capture_output=True, check=True, creationflags=_NO_WINDOW).stdout
-    n = info.width * info.height * 3
+    n = w * h * 3
     if len(data) < n * (2 if bits == 16 else 1):  # seek past the end: take the last frame
         cmd[3:5] = ["-sseof", "-1"]
         data = subprocess.run(cmd, capture_output=True, check=True, creationflags=_NO_WINDOW).stdout
-    arr = np.frombuffer(data, dtype=np.uint16 if bits == 16 else np.uint8, count=n).reshape(info.height, info.width, 3)
+    arr = np.frombuffer(data, dtype=np.uint16 if bits == 16 else np.uint8, count=n).reshape(h, w, 3)
     return arr.astype(np.float32) / (65535.0 if bits == 16 else 255.0)
 
 
@@ -162,12 +173,30 @@ def thumbnail(path: str | Path) -> np.ndarray:
     return read_frame(path, None, bits=8)
 
 
-def clip_stats(path: str | Path, s: Settings, info: VideoInfo | None = None, samples: int = STATS_SAMPLES) -> FrameStats:
-    """Meter and scan statistics averaged over frames spread across the clip, so the
-    whole clip (and its preview) is developed and scanned identically."""
+def clip_samples(path: str | Path, info: VideoInfo | None = None, samples: int = STATS_SAMPLES) -> list[Decoded]:
+    """Small decodes of frames spread across the clip, for whole-clip measurements. They
+    don't depend on the settings, so callers cache them: decoding is the slow part."""
     info = info or probe(path)
     times = [(i + 0.5) / samples * info.duration for i in range(samples)]
-    got = [measure(decode_frame(path, t, half_size=True, info=info), s) for t in times]
+    notes = [VIDEO_NOTE] + ([HDR_NOTE] if info.hdr else [])
+    with ThreadPoolExecutor(max_workers=samples) as pool:  # one ffmpeg seek each, in parallel
+        frames = list(pool.map(lambda t: read_frame(path, t, info, long_edge=STATS_LONG_EDGE), times))
+    return [decode_rgb(f, Path(path), notes) for f in frames]
+
+
+def clip_stats(
+    path: str | Path,
+    s: Settings,
+    info: VideoInfo | None = None,
+    samples: list[Decoded] | None = None,
+    proxies: list | None = None,
+) -> FrameStats:
+    """Meter and scan statistics averaged over frames spread across the clip, so the
+    whole clip (and its preview) is developed and scanned identically. samples /
+    proxies: cached `clip_samples` and their uploads."""
+    samples = samples or clip_samples(path, info)
+    proxies = proxies or [None] * len(samples)
+    got = [measure(dec, s, proxy=px) for dec, px in zip(samples, proxies)]
     geo = lambda xs: float(math.exp(sum(math.log(max(x, 1e-9)) for x in xs) / len(xs)))  # noqa: E731
     blacks = np.mean([g.scan.blacks for g in got], axis=0).tolist()
     return FrameStats(
@@ -221,6 +250,8 @@ def render(
         raise ValueError(f"codec must be one of {list(CODECS)}")
     src, out = Path(src), Path(out)
     info = probe(src)
+    out_fps = motion.output_fps(info.fps, s.video_fps)
+    out_rate = info.rate if out_fps == info.fps else f"{out_fps:g}"
     stats = stats or clip_stats(src, s, info)
     out.parent.mkdir(parents=True, exist_ok=True)
     dev = device()
@@ -255,7 +286,7 @@ def render(
     errlog = tempfile.TemporaryFile()
     enc_cmd = [
         ff, "-v", "error", "-y",
-        "-f", "rawvideo", "-pix_fmt", in_pix, "-s", f"{w}x{h}", "-r", info.rate, "-i", "-",
+        "-f", "rawvideo", "-pix_fmt", in_pix, "-s", f"{w}x{h}", "-r", out_rate, "-i", "-",
         "-i", str(src),
         "-map", "0:v:0", "-map", "1:a?", "-map_metadata", "1",
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
@@ -298,24 +329,61 @@ def render(
     threads = [threading.Thread(target=read_loop, daemon=True), threading.Thread(target=write_loop, daemon=True)]
     for t in threads:
         t.start()
-    total = info.frames
-    i = 0
+    total = info.frames if out_fps == info.fps else motion.frame_count(info.duration, out_fps)
+    long_edge_mm = FORMATS_LONG_EDGE_MM[s.film_format]
+    i = 0  # output frames written
+    j = 0  # source frames read
+    acc: list = []  # source frames inside output frame i's shutter opening
+    prev = None  # (time, frame) of the last source frame
+
+    def emit(k: int, source) -> None:
+        nonlocal i
+        fs = dataclasses.replace(
+            s,
+            seed=(s.seed * 1_000_003 + k) & 0x7FFFFFFF,
+            exposure_ev=s.exposure_ev + motion.flicker_ev(s.seed, k, out_fps, s.flicker),
+        )
+        with lock, torch.no_grad():
+            pos = run(stub, fs, stats=stats, grain_mode=grain, source=source, as_tensor=True).positive.clamp(0, 1)
+            pos = motion.apply(pos, s.gate_weave, s.seed, k, out_fps, long_edge_mm)
+            if in_pix == "rgb24":
+                data = (pos * 255.0).round().to(torch.uint8).cpu().numpy().tobytes()
+            else:
+                data = (pos * 65535.0).round().to(torch.int32).cpu().numpy().astype("<u2").tobytes()
+        outq.put(data)
+        i += 1
+        if progress:
+            progress(i, max(total, i))
+
+    def exposed(frames: list):
+        """The light of several source frames during one shutter opening, averaged."""
+        if len(frames) == 1:
+            return frames[0]
+        xyz = torch.stack([f[0] for f in frames]).mean(0)
+        clipped = torch.stack([f[1] for f in frames]).amax(0)
+        return xyz, clipped
+
     try:
         while (buf := inq.get()) is not None:
             if should_cancel and should_cancel():
                 raise Cancelled()
-            fs = dataclasses.replace(s, seed=(s.seed * 1_000_003 + i) & 0x7FFFFFFF)
+            tj = j / info.fps
             with lock, torch.no_grad():
-                src_dev = _to_device(buf, h, w, dev, in_bits)
-                pos = run(stub, fs, stats=stats, grain_mode=grain, source=src_dev, as_tensor=True).positive.clamp(0, 1)
-                if in_pix == "rgb24":
-                    data = (pos * 255.0).round().to(torch.uint8).cpu().numpy().tobytes()
-                else:
-                    data = (pos * 65535.0).round().to(torch.int32).cpu().numpy().astype("<u2").tobytes()
-            outq.put(data)
-            i += 1
-            if progress:
-                progress(i, max(total, i))
+                cur = _to_device(buf, h, w, dev, in_bits)
+            # Output frames whose shutter closed before this source frame: develop them.
+            while (i + motion.SHUTTER) / out_fps <= tj + 1e-9:
+                if acc:
+                    emit(i, exposed(acc))
+                else:  # no source frame inside the opening: the nearest one
+                    mid = (i + motion.SHUTTER / 2) / out_fps
+                    emit(i, prev[1] if prev is not None and mid - prev[0] < tj - mid else cur)
+                acc = []
+            if tj >= i / out_fps - 1e-9:
+                acc.append(cur)
+            prev = (tj, cur)
+            j += 1
+        if acc:
+            emit(i, exposed(acc))
         outq.put(None)
         threads[1].join()
         if encoder.wait() != 0 or failure:

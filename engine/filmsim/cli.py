@@ -70,6 +70,11 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--quality", type=int, default=95)
     g.add_argument("--size", type=int, default=None, help="long edge in px (default: full resolution)")
     g.add_argument("--negative", action="store_true", help="also save the negative")
+    g.add_argument("--gate-weave", type=float, default=0.0,
+                   help="video: frame jitter as film moves through the gate; 1 = a typical Super 8 camera (scaled by --format)")
+    g.add_argument("--flicker", type=float, default=0.0, help="video: frame-to-frame brightness jitter; 1 = a typical Super 8 camera")
+    g.add_argument("--fps", dest="video_fps", type=float, default=0.0,
+                   help="video: film camera frame rate, e.g. 18 or 24 (Super 8), 16 (Regular 8); 0 = keep the source's")
     g.add_argument("--video-codec", default="h264", choices=["h264", "prores"], help="video: H.264 .mp4 or ProRes 422 HQ .mov")
     return p
 
@@ -110,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
         push=args.push,
         grain=args.grain or "true",
         seed=args.seed,
+        gate_weave=args.gate_weave,
+        flicker=args.flicker,
+        video_fps=args.video_fps,
         scan=ScanParams(
             scanner=args.scanner,
             inversion=args.inversion,

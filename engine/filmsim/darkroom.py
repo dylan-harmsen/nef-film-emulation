@@ -3,7 +3,9 @@ crops and a background render queue."""
 
 from __future__ import annotations
 
+import dataclasses
 import io
+import math
 import itertools
 import threading
 import time
@@ -13,12 +15,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
+import torch
 from PIL import Image
 
-from . import export, video
+from . import export, motion, video
 from .decode import Decoded, decode
 from .ops import device
-from .pipeline import STATS_LONG_EDGE, FrameStats, Settings, measure, run, upload
+from .pipeline import FORMATS_LONG_EDGE_MM, STATS_LONG_EDGE, FrameStats, Settings, measure, run, stats_key, upload
 
 PREVIEW_LONG_EDGE = 1600
 
@@ -83,6 +86,7 @@ class Darkroom:
         self._stats = _LRU(64)
         self._gpu = _LRU(4)  # downscaled frames already on the GPU
         self._vinfo = _LRU(64)  # video stream info
+        self._clips = _LRU(4)  # videos: decoded frames for whole-clip measurements, on the GPU
         self._decode_locks: dict[tuple, threading.Lock] = {}
         self._decode_locks_guard = threading.Lock()
         self._latest: dict[str, int] = {}
@@ -138,18 +142,62 @@ class Darkroom:
             self._gpu.put(key, hit)
         return hit
 
+    def _video_frame(self, path: str, s: Settings, long_edge: int, t: float | None):
+        """Videos: the developed clip's frame at time t (at the chosen camera frame rate):
+        (index, fps, its first source frame's time, source averaged over the shutter)."""
+        vi = self.video_info(path)
+        out_fps = motion.output_fps(vi.fps, s.video_fps)
+        t = self._frame_time(path, t) or 0.0
+        k = math.floor(t * out_fps + 0.05)  # t is rounded to the millisecond
+        js = motion.shutter_window(k, out_fps, vi.fps, vi.frames or None)
+        # Floor to the millisecond: still at or after the frame's start, before the next one.
+        times = [math.floor(j / vi.fps * 1000.0) / 1000.0 for j in js]
+        srcs = [self._on_device(path, long_edge, tt) for tt in times]
+        if len(srcs) == 1:
+            return k, out_fps, times[0], srcs[0]
+        xyz = torch.stack([x for x, _ in srcs]).mean(0)
+        clipped = torch.stack([c for _, c in srcs]).amax(0)
+        return k, out_fps, times[0], (xyz, clipped)
+
+    def _clip_samples(self, path: str):
+        """Videos: frames across the clip for whole-clip measurements, decoded once and
+        kept on the GPU, so a settings change only re-measures (milliseconds)."""
+        p = Path(path)
+        key = (str(p), p.stat().st_mtime)
+        hit = self._clips.get(key)
+        if hit is not None:
+            return hit
+        with self._decode_locks_guard:
+            lock = self._decode_locks.setdefault(("clip", *key), threading.Lock())
+        with lock:  # a prefetch may already be decoding them
+            hit = self._clips.get(key)
+            if hit is None:
+                samples = video.clip_samples(p, self.video_info(path))
+                with self.gpu:
+                    hit = (samples, [upload(d, STATS_LONG_EDGE) for d in samples])
+                self._clips.put(key, hit)
+        return hit
+
+    def prefetch_clip(self, path: str) -> None:
+        """Start decoding a video's measurement frames in the background (on selection),
+        so the first preview doesn't wait for them."""
+        def work():
+            try:
+                self._clip_samples(path)
+            except Exception:  # the preview will report a real error itself
+                pass
+
+        threading.Thread(target=work, daemon=True, name="clip-prefetch").start()
+
     def stats(self, path: str, s: Settings) -> FrameStats:
         """Whole-frame measurements, always from the half-size decode so every view agrees.
         Videos: measured over the whole clip, so the preview matches the render."""
-        d = s.to_dict()
-        d.pop("seed", None)
-        d.pop("grain", None)
-        key = (path, repr(d))
+        key = (path, stats_key(s))
         hit = self._stats.get(key)
         if hit is None and video.is_video(path):
-            info = self.video_info(path)
+            samples, proxies = self._clip_samples(path)
             with self.gpu:
-                hit = video.clip_stats(path, s, info)
+                hit = video.clip_stats(path, s, samples=samples, proxies=proxies)
             self._stats.put(key, hit)
         if hit is None:
             dec = self._decoded(path, half=True)
@@ -171,22 +219,32 @@ class Darkroom:
         self, path: str, s: Settings, view: str, long_edge: int, channel: str = "", seq: int = 0, t: float | None = None
     ) -> tuple[bytes, dict] | None:
         self.claim(channel, seq)
+        stats = self.stats(path, s)  # whole-clip measurements: from the plain settings
+        frame = None
+        if video.is_video(path):  # the output frame at t: shutter-averaged, with its flicker
+            frame, out_fps, t, source = self._video_frame(path, s, long_edge, t)
+            run_s = dataclasses.replace(s, exposure_ev=s.exposure_ev + motion.flicker_ev(s.seed, frame, out_fps, s.flicker))
+        else:
+            source, run_s = None, s
         dec = self._decoded(path, half=True, t=t)
-        stats = self.stats(path, s)
         with self.gpu:
             if channel and self.is_stale(channel, seq):
                 return None  # a newer request for this view is already waiting
             res = run(
                 dec,
-                s,
+                run_s,
                 long_edge=long_edge,
-                source=self._on_device(path, long_edge, t),
+                source=source or self._on_device(path, long_edge, t),
                 want_negative=view == "negative",
                 want_digital=view == "digital",
                 stats=stats,
                 grain_mode="fast" if s.grain != "off" else "off",
             )
         img = {"positive": res.positive, "negative": res.negative, "digital": res.digital}[view]
+        if view == "positive" and frame is not None and s.gate_weave > 0:
+            with self.gpu:
+                moved = motion.apply(torch.from_numpy(img).to(device()), s.gate_weave, s.seed, frame, out_fps, FORMATS_LONG_EDGE_MM[s.film_format])
+                img = moved.cpu().numpy()
         info = {
             "timings": {k: round(v * 1000) for k, v in res.timings.items()},
             "width": int(img.shape[1]),
@@ -197,7 +255,7 @@ class Darkroom:
         }
         if video.is_video(path):
             vi = self.video_info(path)
-            info.update(full_width=vi.width, full_height=vi.height, time=self._frame_time(path, t))
+            info.update(full_width=vi.width, full_height=vi.height, time=round(frame / out_fps, 3) if frame is not None else self._frame_time(path, t))
         return jpeg(img, 85), info
 
     def loupe(self, path: str, s: Settings, cx: float, cy: float, size: int, zoom: int, t: float | None = None) -> tuple[bytes, dict]:

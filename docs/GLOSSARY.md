@@ -30,13 +30,20 @@ colour film. Colour film's visible grain is dye clouds, not silver.
 **EI (exposure index)** — The speed the film is actually rated at when shooting. EI
 above box speed means underexposure, usually compensated by pushing.
 
-**Format** — Physical frame size: 35mm (36×24 mm), 120 (6×4.5, 6×6, 6×7). Larger formats
+**Flicker** — Frame-to-frame brightness jitter in film footage: a small camera's motor never
+runs at exactly the same speed, so each frame's exposure time differs a little.
+
+**Format** — Physical frame size: Super 8 (5.8×4 mm), 16mm cine (10.3×7.5 mm), 110 (17×13 mm), half frame (24×18 mm), 35mm (36×24 mm), 120 (6×4.5, 6×6, 6×7). Larger formats
 make the same grain smaller relative to the picture.
 
 **Frame** — One image (one source file, or one video frame) in the app.
 
 **Gamma (γ)** — Slope of the straight-line part of the characteristic curve. Colour
 negative has γ ≈ 0.6.
+
+**Gate weave** — Frame-to-frame unsteadiness of film in the camera gate: a slow side-to-side
+wander and small vertical jumps from the pull-down claw. A distance on the film, so it
+shows most on Super 8.
 
 **Grain seed** — Number fixing the random grain pattern of a frame so re-renders are
 identical.
@@ -84,6 +91,9 @@ punchy, cool greens) or Noritsu-ish (neutral-warm, softer). A look, not physics.
 **Scene light** — In mode C, the illuminant a frame was lit by: a blackbody at the
 correlated colour temperature of the camera's as-shot white. Reflectance spectra are
 reconstructed relative to it.
+
+**Shutter (180°)** — A film camera's rotary shutter is open for half of each frame. At a
+lower frame rate (18 fps) that gives longer exposures and more motion blur per frame.
 
 **Silver grain** — In B&W film the image is metallic silver: opaque grains, simulated as
 randomly placed discs (the Boolean model). Sharper and crisper than colour's dye clouds.

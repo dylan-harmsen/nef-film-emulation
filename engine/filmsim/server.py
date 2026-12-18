@@ -62,6 +62,8 @@ def _settings(d: dict | None) -> Settings:
     try:
         s = Settings.from_dict(d or {})
         halation_strengths(load_stock(s), s.halation_color, s.halation_layers)
+        if min(s.gate_weave, s.flicker, s.video_fps, s.halation_size) < 0:
+            raise ValueError("gate_weave, flicker, video_fps and halation_size can't be negative")
     except (TypeError, ValueError, KeyError) as exc:
         raise HTTPException(400, f"bad settings: {exc}") from exc
     return s
@@ -114,6 +116,7 @@ def video_info(path: str):
     if not video.is_video(p):
         raise HTTPException(400, "not a video")
     vi = room().video_info(str(p))
+    room().prefetch_clip(str(p))  # decode the whole-clip measurement frames meanwhile
     return {**vi.public(), "default_time": video.default_time(vi)}
 
 

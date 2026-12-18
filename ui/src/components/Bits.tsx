@@ -139,8 +139,8 @@ const clock = (x: number) => {
   return `${m}:${(x - m * 60).toFixed(2).padStart(5, "0")}`;
 };
 
-export function VideoBar({ info, t, onChange }: { info: VideoInfo; t: number; onChange: (t: number) => void }) {
-  const frame = 1 / info.fps;
+export function VideoBar({ info, fps, t, onChange }: { info: VideoInfo; fps: number; t: number; onChange: (t: number) => void }) {
+  const frame = 1 / fps;
   const last = Math.max(0, info.duration - frame);
   const go = (x: number) => onChange(Math.min(last, Math.max(0, Math.round(x / frame) * frame)));
   return (
@@ -153,7 +153,7 @@ export function VideoBar({ info, t, onChange }: { info: VideoInfo; t: number; on
         ›
       </button>
       <span className="mono small">
-        {clock(t)} / {clock(info.duration)} · {info.fps.toFixed(2)} fps · {info.width}×{info.height}
+        {clock(t)} / {clock(info.duration)} · {fps < info.fps - 0.01 ? `${fps} fps (from ${info.fps.toFixed(2)})` : `${info.fps.toFixed(2)} fps`} · {info.width}×{info.height}
         {info.audio_codec ? " · ♪" : ""}
       </span>
     </div>

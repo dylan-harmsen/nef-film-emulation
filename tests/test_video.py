@@ -95,3 +95,64 @@ def test_cancel_removes_partial_output(clip, tmp_path):
     with pytest.raises(video.Cancelled):
         video.render(clip, Settings(), out, progress=lambda i, n: calls.append(i), should_cancel=lambda: len(calls) >= 5)
     assert not out.exists()
+
+
+def test_gate_weave_moves_a_static_scene(tmp_path):
+    src = tmp_path / "pattern.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "smptebars=size=640x360:rate=24", "-t", "0.5", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src))
+
+    def frame_diffs(weave):
+        out = tmp_path / f"w{weave}.mp4"
+        s = Settings(stock="portra400", film_format="super8", grain="off", gate_weave=weave)
+        video.render(src, s, out, grain="off", crf=0)
+        frames = [video.read_frame(out, t, bits=8).astype(np.float32) for t in (0.1, 0.15, 0.2)]
+        return [float(np.abs(a - b).mean()) for a, b in zip(frames, frames[1:])]
+
+    still, moving = frame_diffs(0.0), frame_diffs(1.5)
+    assert max(still) < 0.002  # a static scene stays put
+    assert min(moving) > 0.005  # the frame visibly shifts every frame
+
+
+def test_camera_frame_rate_keeps_duration_and_audio(clip, tmp_path):
+    out = tmp_path / "s8.mp4"
+    video.render(clip, Settings(stock="portra400", video_fps=18.0), out, grain="off")
+    info = video.probe(out)
+    src = video.probe(clip)
+    assert info.fps == pytest.approx(18.0, abs=0.01)
+    assert info.duration == pytest.approx(src.duration, abs=0.1)
+    assert info.frames == pytest.approx(src.duration * 18.0, abs=2)
+    assert info.audio_codec
+
+
+def test_flicker_changes_brightness_between_frames(tmp_path):
+    src = tmp_path / "grey.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "color=c=0x777777:size=320x180:rate=24", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src))
+
+    def means(flicker):
+        out = tmp_path / f"f{flicker}.mp4"
+        video.render(src, Settings(stock="portra400", grain="off", flicker=flicker), out, grain="off", crf=0)
+        return np.array([video.read_frame(out, t, bits=8).mean() for t in np.arange(0.1, 0.9, 1 / 24)])
+
+    steady, flick = means(0.0), means(2.0)
+    assert steady.std() < 0.001
+    assert flick.std() > 0.004  # about ±0.1 stop of exposure, through the film's curve
+
+
+def test_editing_a_video_only_decodes_the_clip_once(clip, monkeypatch):
+    """Changing a setting re-measures the clip from cached frames: no new ffmpeg decodes
+    beyond the previewed frame; motion settings don't re-measure at all."""
+    from filmsim.darkroom import Darkroom
+
+    calls = []
+    real = video.clip_samples
+    monkeypatch.setattr(video, "clip_samples", lambda *a, **k: calls.append(1) or real(*a, **k))
+    room = Darkroom()
+    first = room.stats(str(clip), Settings())
+    brighter = room.stats(str(clip), Settings(exposure_ev=1.0))
+    moving = room.stats(str(clip), Settings(gate_weave=1.0, flicker=1.0, video_fps=18.0))
+    assert len(calls) == 1
+    assert brighter is not first  # re-measured for the new exposure...
+    assert moving is first  # ...but motion never changes the measurements
+    # And the cached measurement equals a fresh one (preview matches render).
+    fresh = video.clip_stats(clip, Settings(exposure_ev=1.0))
+    assert fresh.scan.exposure_gain == pytest.approx(brighter.scan.exposure_gain, rel=1e-5)

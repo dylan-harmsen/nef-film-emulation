@@ -79,8 +79,16 @@ measured over the whole clip (no flicker), and grain is fresh every frame. Outpu
 the resolution, frame rate and audio: H.264 MP4 (camera PCM audio becomes AAC) or ProRes
 422 HQ MOV. 1080p60 develops at roughly 15 fps on an RTX 3060 Ti.
 
+For a home-movie look, pick **Super 8** (or 16mm) under Film, then under **Motion**:
+- **Frame rate** 18 or 24 fps (Super 8), 16 fps (Regular 8): each frame averages the
+  video frames during the camera's 180° shutter opening, so motion blurs and stutters
+  like film. Playback speed and sound stay the same.
+- **Gate weave**: the frame wanders and jumps the way film does in a camera gate.
+- **Flicker**: brightness jitters from frame to frame, like a small camera's motor.
+
 ```sh
 uv run filmsim develop clip.MOV --stock cinestill800t --video-codec prores
+uv run filmsim develop clip.MOV --stock portra400 --format super8 --fps 18 --gate-weave 1 --flicker 1
 ```
 
 ## Command line
@@ -112,6 +120,9 @@ Useful options (`uv run filmsim develop -h` for all):
 | | `--wb`, `--tint`, `--contrast`, `--saturation`, `--scan-ev` | Scanner corrections |
 | Output | `--type jpg\|tiff\|png`, `--size`, `--negative` | Format, long edge in px, also save the negative |
 | | `--video-codec h264\|prores` | Video output: H.264 `.mp4` or ProRes 422 HQ `.mov` |
+| | `--gate-weave 1` | Video: frame jitter from film moving through the gate; 1 = a typical Super 8 camera, scaled by `--format` |
+| | `--flicker 1` | Video: frame-to-frame brightness jitter; 1 = a typical Super 8 camera |
+| | `--fps 18` | Video: film camera frame rate (24/18 Super 8, 16 Regular 8), with 180° shutter motion blur |
 
 The camera's white balance is deliberately ignored (ADR-0004): on the negative, tungsten
 film in daylight is blue, as on real film. The default lab-style scan (`--inversion auto`)

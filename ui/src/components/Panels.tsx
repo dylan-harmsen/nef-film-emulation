@@ -1,6 +1,17 @@
 import type { Info, ScanParams, Settings, StockInfo } from "../api";
 import { Section, Segmented, Slider, Toggle } from "./Controls";
 
+const FORMAT_LABELS: Record<string, string> = {
+  super8: "Super 8 · 5.8 × 4 mm",
+  "16mm": "16mm cine · 10 × 7.5 mm",
+  "110": "110 · 17 × 13 mm",
+  half: "Half frame · 24 × 18 mm",
+  "35mm": "35mm · 36 × 24 mm",
+  "645": "6×4.5 · 56 × 42 mm",
+  "6x6": "6×6 · 56 × 56 mm",
+  "6x7": "6×7 · 70 × 56 mm",
+};
+
 const HALATION_INFO: Record<string, string> = {
   stock: "Stock: the film's own halo (red on Cinestill; faint red-orange on stocks with an anti-halation layer).",
   red: "Red: reflected light only reaches the bottom, red-sensitive layer.",
@@ -21,6 +32,7 @@ interface Props {
   editingCount: number;
   set: (key: FieldKey, value: unknown) => void;
   onReroll: () => void;
+  isVideo?: boolean;
 }
 
 const STOCK_LOOK: Record<string, { band: string; text: string; tag: string }> = {
@@ -82,7 +94,7 @@ function StockCard({ st, active, onPick }: { st: StockInfo; active: boolean; onP
   );
 }
 
-export function Panels({ info, s, editingCount, set, onReroll }: Props) {
+export function Panels({ info, s, editingCount, set, onReroll, isVideo = false }: Props) {
   const d = info.defaults;
   const stock = info.stocks.find((x) => x.id === s.stock) ?? info.stocks[0];
   const box = stock.box_speed;
@@ -106,7 +118,7 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
         </div>
       )}
 
-      <Section title="Film" aside={`${s.film_format}`}>
+      <Section title="Film" aside={(FORMAT_LABELS[s.film_format] ?? s.film_format).split(" · ")[0]}>
         <div className="stock-grid">
           {info.stocks.map((st) => (
             <StockCard key={st.id} st={st} active={st.id === s.stock} onPick={() => pickStock(st)} />
@@ -114,12 +126,13 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
         </div>
         <div className="row">
           <span className="row-label">Format</span>
-          <Segmented
-            small
-            value={s.film_format}
-            onChange={(v) => set("film_format", v)}
-            options={info.formats.map((f) => ({ value: f, label: f === "35mm" ? "35mm" : f.replace("x", "×") }))}
-          />
+          <select value={s.film_format} onChange={(e) => set("film_format", e.target.value)} title="Frame size on the film: smaller frames show bigger grain and halation">
+            {info.formats.map((f) => (
+              <option key={f} value={f}>
+                {FORMAT_LABELS[f] ?? f}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="row">
           <span className="row-label">Engine</span>
@@ -289,6 +302,49 @@ export function Panels({ info, s, editingCount, set, onReroll }: Props) {
           </>
         )}
       </Section>
+
+      {isVideo && (
+        <Section title="Motion" aside={s.video_fps > 0 ? `${s.video_fps} fps` : s.gate_weave || s.flicker ? "camera" : "steady"}>
+          <div className="row">
+            <span className="row-label" title="The film camera's frame rate. Each frame averages the video frames during its 180° shutter opening: the rate's own motion blur and stutter. Playback speed and sound stay the same.">
+              Frame rate
+            </span>
+            <select value={String(s.video_fps)} onChange={(e) => set("video_fps", Number(e.target.value))}>
+              <option value="0">Keep the video's</option>
+              <option value="24">24 fps · Super 8 sound</option>
+              <option value="18">18 fps · Super 8 silent</option>
+              <option value="16">16 fps · Regular 8</option>
+            </select>
+          </div>
+          <Slider
+            label="Gate weave"
+            value={s.gate_weave}
+            min={0}
+            max={3}
+            step={0.05}
+            defaultValue={d.gate_weave}
+            format={(v) => (v === 0 ? "off" : `${Math.round(v * 100)}%`)}
+            onChange={(v) => set("gate_weave", v)}
+            hint="Frame jitter from film moving through the camera gate: a slow side-to-side wander and small frame-to-frame jumps. 100% = a typical Super 8 camera. It's a distance on the film, so it shows most on small formats."
+          />
+          <Slider
+            label="Flicker"
+            value={s.flicker}
+            min={0}
+            max={3}
+            step={0.05}
+            defaultValue={d.flicker}
+            format={(v) => (v === 0 ? "off" : `${Math.round(v * 100)}%`)}
+            onChange={(v) => set("flicker", v)}
+            hint="Brightness jitter from frame to frame: a small camera's motor never runs at exactly the same speed, so each frame's exposure differs a little. 100% = a typical Super 8 camera (about ±0.05 stops)."
+          />
+          <p className="note">
+            {s.gate_weave === 0 && s.flicker === 0 && s.video_fps === 0
+              ? "For a home-movie look: Super 8 under Film, 18 fps, and some weave and flicker."
+              : "Weave is a distance on the film: strong on Super 8, subtle on 16mm, barely visible on 35mm; the picture is zoomed in slightly to hide the moving frame edge. Step frames (, .) to see the motion."}
+          </p>
+        </Section>
+      )}
 
       <Section title="Develop" aside={s.push === 0 ? "normal" : `${s.push > 0 ? "push" : "pull"} ${Math.abs(s.push)}`}>
         <Slider

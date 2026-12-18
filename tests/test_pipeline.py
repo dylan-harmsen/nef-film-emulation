@@ -53,3 +53,17 @@ def test_settings_roundtrip_ignores_unknown_keys():
     d["future_option"] = 3
     d["scan"]["future_scan_option"] = 1
     assert Settings.from_dict(d) == s
+
+
+@pytest.mark.parametrize("stock_id", ["portra400", "hp5"])
+def test_smaller_formats_show_bigger_grain(stock_id):
+    """The same picture on a smaller frame: grain is bigger relative to the image."""
+    dec = synthetic_frame(400, 600)
+    dec.xyz[:] = dec.xyz.mean(axis=(1, 2), keepdims=True)  # flat grey: only grain varies
+
+    def noise(fmt):
+        img = run(dec, Settings(stock=stock_id, film_format=fmt, grain="true"), long_edge=600).positive
+        return float(img[..., 1].std())
+
+    sizes = [noise(f) for f in ("super8", "110", "35mm", "6x7")]
+    assert sizes[0] > sizes[1] > sizes[2] > sizes[3]

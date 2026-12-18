@@ -18,7 +18,7 @@ in [adr/](adr/).
 | Inputs | RAW via LibRaw/rawpy (NEF primary; DNG/CR3/ARW etc. come free). JPG/PNG supported with a "limited dynamic range" notice. Video (MP4/MOV) in M2. |
 | Outputs | JPEG (quality setting), 16-bit TIFF, PNG. sRGB by default; TIFF optionally Display P3 / Adobe RGB with embedded ICC. EXIF copied from source; film settings added to metadata. |
 | Stocks | M0: Kodak Portra 400, Cinestill 800T. M1.5: Kodak Gold 200, Ilford HP5 Plus. Stocks are data files; adding one is not a code change. |
-| Formats | 35mm (default), 120 6×4.5, 6×6, 6×7. Format sets physical frame size → grain and halation scale. |
+| Formats | Super 8, 16mm cine, 110, half frame, 35mm (default), 120 6×4.5, 6×6, 6×7. Format sets physical frame size → grain and halation scale (no crop). |
 
 Reference camera: Nikon D3400 (6000×4000, APS-C). All 264 NEFs on the machine are from it.
 
@@ -286,4 +286,5 @@ Python 3.12 (uv), PyTorch (CUDA 12.6), rawpy, numpy, tifffile, Pillow, piexif; F
 | **M2** | Video: MP4/MOV in, H.264 MP4 or ProRes MOV out, audio kept, clip-level metering, timeline scrubber in the GUI. |
 | **M3** | Spectral mode C: Jakob–Hanika upsampling under the scene's blackbody, spectral lens filters, spectral dyes and scanner bands, all as GPU lookup tables; engine switch in the GUI (saved in sidecars) and `--engine` on the CLI. |
 | **v1.1** | Lab auto by default; halation size, threshold and colour (per-layer) controls; fixed-gamma scanner conversion (stock and push contrast show); lab film terms; slightly lifted scan blacks; stocks tuned against reference scans by matching tone and colour statistics per tonal range (black/mid/white L*, chroma, a*/b* casts in shadows, mid-tones and highlights): Portra bright, warm-yellow and natural; Gold yellow-golden and punchy; Cinestill contrastier, cyan-green and less saturated with stronger halation; HP5 punchier (γ 0.66) with deep blacks. |
+| **v1.2** | Smaller formats (Super 8, 16mm, 110, half frame). Video motion (`motion.py`, deterministic per seed and output frame, so previews match renders): gate weave — per-frame shift and rotation in µm on the film (slow side-to-side wander + per-frame claw jumps) with a minimal zoom to hide the moving edge, scaling with the format; flicker — per-frame exposure offset (RMS 0.05 stop at 100 %) applied before development, so it passes through the film's curve; camera frame rate (24/18/16 fps) — each output frame averages the source frames inside a 180° shutter opening (nearest frame if none), duration and audio kept. |
 | Later | Film borders, then other parked items. |

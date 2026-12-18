@@ -32,7 +32,18 @@ from .process import (
     to_srgb,
 )
 
-FORMATS_LONG_EDGE_MM = {"35mm": 36.0, "645": 56.0, "6x6": 56.0, "6x7": 70.0}
+# Long edge of the frame in mm, smallest first. The format sets the frame's physical size,
+# so grain, halation and bloom (all in µm) scale with it; it doesn't crop.
+FORMATS_LONG_EDGE_MM = {
+    "super8": 5.79,  # Super 8 cine, 5.79 × 4.01 mm
+    "16mm": 10.26,  # 16 mm cine, 10.26 × 7.49 mm
+    "110": 17.0,  # 110 pocket film, 17 × 13 mm
+    "half": 24.0,  # half-frame 35 mm, 24 × 18 mm
+    "35mm": 36.0,
+    "645": 56.0,
+    "6x6": 56.0,
+    "6x7": 70.0,
+}
 STATS_LONG_EDGE = 1024  # proxy size for whole-frame measurements
 CROP_MARGIN_MM = 1.4  # context around a crop: halation + highlight fill reach
 
@@ -59,6 +70,10 @@ class Settings:
     # Grain
     grain: Literal["true", "fast", "off"] = "true"
     seed: int = 1
+    # Motion (video only)
+    gate_weave: float = 0.0  # frame unsteadiness; 1 = a typical Super 8 camera, scaled by the format
+    flicker: float = 0.0  # frame-to-frame exposure jitter; 1 = a typical Super 8 camera
+    video_fps: float = 0.0  # camera frame rate (24, 18, 16); 0 = keep the source's
     # Scan
     scan: ScanParams = field(default_factory=ScanParams)
 
@@ -73,6 +88,18 @@ class Settings:
         d = {k: v for k, v in dict(d).items() if k in known}
         d["scan"] = ScanParams(**{k: v for k, v in dict(d.get("scan") or {}).items() if k in scan_known})
         return cls(**d)
+
+
+# Settings that can't change whole-frame measurements (metering, scan statistics): changing
+# them must not trigger a re-measure. Motion only moves or re-times developed frames.
+NOT_MEASURED = ("seed", "grain", "gate_weave", "flicker", "video_fps")
+
+
+def stats_key(s: "Settings") -> str:
+    d = s.to_dict()
+    for k in NOT_MEASURED:
+        d.pop(k, None)
+    return repr(d)
 
 
 @dataclass

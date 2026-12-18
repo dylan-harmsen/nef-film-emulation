@@ -151,6 +151,8 @@ export default function App() {
   }, [active, activeIsVideo, videoInfo]);
   const vinfo = active && activeIsVideo ? videoInfo[active] : undefined;
   const t = active && vinfo ? (frameTime[active] ?? vinfo.default_time) : undefined;
+  // The developed clip's frame rate: the chosen camera rate when it's below the source's.
+  const outFps = vinfo ? (current && current.video_fps > 0 && current.video_fps < vinfo.fps - 0.01 ? current.video_fps : vinfo.fps) : 0;
   const setT = (x: number) => active && setFrameTime((m) => ({ ...m, [active]: x }));
 
   /* ---------- previews ---------- */
@@ -330,7 +332,7 @@ export default function App() {
       else if (e.key === "l" || e.key === "L") setLoupeOn((v) => !v);
       else if (e.key === "g" || e.key === "G") setLayout((v) => (v === "strip" ? "table" : "strip"));
       else if ((e.key === "," || e.key === ".") && vinfo && t !== undefined)
-        setT(Math.min(Math.max(0, vinfo.duration - 1 / vinfo.fps), Math.max(0, t + (e.key === "." ? 1 : -1) / vinfo.fps)));
+        setT(Math.min(Math.max(0, vinfo.duration - 1 / outFps), Math.max(0, Math.floor(t * outFps + 0.05) / outFps + (e.key === "." ? 1 : -1) / outFps)));
       else if ((e.key === "d" || e.key === "D") && active) setExportFor(editTargets);
     };
     const up = (e: KeyboardEvent) => {
@@ -426,7 +428,7 @@ export default function App() {
               busy={busy}
               onPickLoupe={(cx, cy) => runLoupe(cx, cy, loupe.zoom)}
             />
-            {vinfo && t !== undefined && <VideoBar info={vinfo} t={t} onChange={setT} />}
+            {vinfo && t !== undefined && <VideoBar info={vinfo} fps={outFps} t={t} onChange={setT} />}
             {meta?.notes?.length ? <div className="notice">{meta.notes.join(" ")}</div> : null}
             {loupeOn && <Loupe url={loupe.url} meta={loupe.meta} loading={loupe.loading} zoom={loupe.zoom} onZoom={(z) => runLoupe(loupe.cx, loupe.cy, z)} onClose={() => setLoupeOn(false)} />}
             {watched && (watched.path === active || editTargets.length > 1) && <DevelopOverlay negative={neg?.url ?? null} positive={pos?.url ?? null} job={watched} aspect={meta ? meta.width / meta.height : 1.5} />}
@@ -434,7 +436,7 @@ export default function App() {
           <aside>
             <Histogram url={pos?.url ?? null} />
             {current ? (
-              <Panels info={info} s={current} editingCount={editTargets.length} set={set} onReroll={() => set("seed", Math.floor(Math.random() * 1e6))} />
+              <Panels info={info} s={current} editingCount={editTargets.length} set={set} isVideo={activeIsVideo} onReroll={() => set("seed", Math.floor(Math.random() * 1e6))} />
             ) : (
               <div className="muted pad">No frame selected.</div>
             )}
